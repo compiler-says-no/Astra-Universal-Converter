@@ -1,0 +1,16 @@
+# macOS
+.DS_Store
+
+# 本地构建产物与打包结果
+/app/build/
+/app/.dart_tool/
+/app/.flutter-plugins-dependencies
+/packages/converter_core/build/
+/packages/converter_core/.dart_tool/
+/dist/
+/2026-*/
+/.screenshots/
+
+# IDE
+.idea/
+*.iml
