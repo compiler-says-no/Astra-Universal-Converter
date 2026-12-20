@@ -25,6 +25,7 @@
 
 namespace {
 
+using flutter::EncodableList;
 using flutter::EncodableMap;
 using flutter::EncodableValue;
 using winrt::Windows::Data::Pdf::PdfDocument;
