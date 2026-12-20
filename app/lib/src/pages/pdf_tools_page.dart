@@ -11,7 +11,9 @@ import '../theme.dart';
 import '../ui_helpers.dart';
 import '../widgets/common.dart';
 
-enum _PdfMode { merge, split, rotate, a3ToA4, imageToPdf, compress, encrypt, decrypt }
+enum _PdfMode { merge, split, extract, rotate, a3ToA4, imageToPdf, pdfToImage, compress, encrypt, decrypt }
+
+enum _SplitMode { everyPage, everyN, equalParts, ranges }
 
 class PdfToolsPage extends StatefulWidget {
   const PdfToolsPage({super.key});
@@ -27,12 +29,16 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
   final _pagesController = TextEditingController();
   final _passwordController = TextEditingController();
   final _ownerPasswordController = TextEditingController();
+  final _splitNController = TextEditingController(text: '2');
+  final _partsController = TextEditingController(text: '2');
   final Map<int, Future<Uint8List>> _pagePreviews = {};
-  bool _everyPage = true;
+  _SplitMode _splitMode = _SplitMode.everyPage;
   int _degrees = 90;
   bool _rotateAll = true;
   /// 图片转 PDF 的页面尺寸：0 = A4，1 = Letter，2 = 图片原始尺寸。
   int _imagePageMode = 0;
+  /// PDF 转图片格式：0 = PNG，1 = JPG。
+  int _pdfImageFormat = 0;
   bool _busy = false;
   String? _error;
   String? _savedPath;
@@ -40,12 +46,20 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
 
   bool get _nativePdfSupported => Platform.isMacOS;
 
+  bool get _renderSupported =>
+      Platform.isMacOS ||
+      Platform.isIOS ||
+      Platform.isAndroid ||
+      Platform.isWindows;
+
   @override
   void dispose() {
     _rangesController.dispose();
     _pagesController.dispose();
     _passwordController.dispose();
     _ownerPasswordController.dispose();
+    _splitNController.dispose();
+    _partsController.dispose();
     super.dispose();
   }
 
@@ -123,7 +137,11 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
     });
     try {
       final (Uint8List bytes, String fileName) = await _produce();
-      final path = await ConversionService.saveResult(bytes: bytes, fileName: fileName);
+      final path = await ConversionService.saveResult(
+        bytes: bytes,
+        fileName: fileName,
+        sourcePath: _files.isEmpty ? null : _files.first.path,
+      );
       if (!mounted) return;
       setState(() => _savedPath = path);
     } catch (error) {
@@ -144,6 +162,11 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
         );
       case _PdfMode.split:
         return _split();
+      case _PdfMode.extract:
+        return (
+          PdfTools.extract(first.bytes, _parseRanges(_rangesController.text)),
+          '$stem-提取页面.pdf',
+        );
       case _PdfMode.rotate:
         return (
           PdfTools.rotate(
@@ -167,6 +190,12 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
           ),
           _files.length == 1 ? '$stem.pdf' : '图片合成.pdf',
         );
+      case _PdfMode.pdfToImage:
+        final result = await ConversionService.pdfToImages(
+          first,
+          target: _pdfImageFormat == 0 ? FileFormat.png : FileFormat.jpg,
+        );
+        return (result.bytes, result.suggestedFileName);
       case _PdfMode.compress:
         return (
           await ConversionService.compressPdf(first.bytes),
@@ -200,12 +229,36 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
     if (_mode == _PdfMode.merge && _files.length < 2) {
       return '合并至少需要两个 PDF 文件。';
     }
-    if (_mode == _PdfMode.split && !_everyPage) {
+    if (_mode == _PdfMode.split) {
+      switch (_splitMode) {
+        case _SplitMode.everyPage:
+          break;
+        case _SplitMode.everyN:
+          final n = int.tryParse(_splitNController.text.trim());
+          if (n == null || n < 1) return '每份页数必须是不小于 1 的整数。';
+        case _SplitMode.equalParts:
+          final parts = int.tryParse(_partsController.text.trim());
+          if (parts == null || parts < 1) return '拆分份数必须是不小于 1 的整数。';
+          if (_pageCount != null && parts > _pageCount!) {
+            return '拆分份数不能超过总页数（$_pageCount 页）。';
+          }
+        case _SplitMode.ranges:
+          try {
+            _parseRanges(_rangesController.text);
+          } on FormatException catch (error) {
+            return error.message;
+          }
+      }
+    }
+    if (_mode == _PdfMode.extract) {
       try {
         _parseRanges(_rangesController.text);
       } on FormatException catch (error) {
         return error.message;
       }
+    }
+    if (_mode == _PdfMode.pdfToImage && !_renderSupported) {
+      return 'PDF 转图片当前不支持该平台。';
     }
     if (_mode == _PdfMode.rotate && !_rotateAll) {
       try {
@@ -234,16 +287,29 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
   (Uint8List, String) _split() {
     final document = _files.first;
     final stem = p.basenameWithoutExtension(document.name);
-    final results = _everyPage
-        ? PdfTools.splitEveryPage(document.bytes)
-        : PdfTools.split(document.bytes, _parseRanges(_rangesController.text));
-
-    final archive = Archive();
-    final labels = _everyPage
-        ? List.generate(results.length, (index) => '第${index + 1}页')
-        : _parseRanges(_rangesController.text)
+    final List<Uint8List> results;
+    final List<String> labels;
+    switch (_splitMode) {
+      case _SplitMode.everyPage:
+        results = PdfTools.splitEveryPage(document.bytes);
+        labels = List.generate(results.length, (index) => '第${index + 1}页');
+      case _SplitMode.everyN:
+        final n = int.parse(_splitNController.text.trim());
+        results = PdfTools.splitEveryNPages(document.bytes, n);
+        labels = List.generate(results.length, (index) => '每$n页-第${index + 1}部分');
+      case _SplitMode.equalParts:
+        final parts = int.parse(_partsController.text.trim());
+        results = PdfTools.splitIntoParts(document.bytes, parts);
+        labels = List.generate(results.length, (index) => '第${index + 1}部分');
+      case _SplitMode.ranges:
+        final ranges = _parseRanges(_rangesController.text);
+        results = PdfTools.split(document.bytes, ranges);
+        labels = ranges
             .map((range) => '第${range.start}-${range.end}页')
             .toList();
+    }
+
+    final archive = Archive();
     for (var i = 0; i < results.length; i++) {
       final label = i < labels.length ? labels[i] : '第${i + 1}部分';
       archive.addFile(ArchiveFile.bytes('$stem-$label.pdf', results[i]));
@@ -310,8 +376,8 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
-                    '合并、拆分、旋转、A3 转 A4、图片转 PDF、压缩、加密与解密都在本机完成，文件不会上传。',
+                  Text(
+                    '合并、拆分、提取页面、转图片、旋转、A3 转 A4、图片转 PDF、压缩、加密与解密都在本机完成，文件不会上传。',
                     style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
                   ),
                   const SizedBox(height: 26),
@@ -325,9 +391,11 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
                           children: [
                             _modeChip(_PdfMode.merge, '合并', Icons.merge_type_rounded),
                             _modeChip(_PdfMode.split, '拆分', Icons.call_split_rounded),
+                            _modeChip(_PdfMode.extract, '提取页面', Icons.filter_list_rounded),
                             _modeChip(_PdfMode.rotate, '旋转', Icons.rotate_right_rounded),
                             _modeChip(_PdfMode.a3ToA4, 'A3 转 A4', Icons.content_cut_rounded),
                             _modeChip(_PdfMode.imageToPdf, '图片转 PDF', Icons.image_rounded),
+                            _modeChip(_PdfMode.pdfToImage, 'PDF 转图片', Icons.photo_library_rounded),
                             _modeChip(_PdfMode.compress, '压缩', Icons.compress_rounded),
                             _modeChip(_PdfMode.encrypt, '加密', Icons.lock_rounded),
                             _modeChip(_PdfMode.decrypt, '解密', Icons.lock_open_rounded),
@@ -337,8 +405,10 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
                         _fileArea(),
                         const SizedBox(height: 18),
                         if (_mode == _PdfMode.split) _splitOptions(),
+                        if (_mode == _PdfMode.extract) _extractOptions(),
                         if (_mode == _PdfMode.rotate) _rotateOptions(),
                         if (_mode == _PdfMode.imageToPdf) _imageOptions(),
+                        if (_mode == _PdfMode.pdfToImage) _pdfToImageOptions(),
                         if (_mode == _PdfMode.encrypt ||
                             _mode == _PdfMode.decrypt)
                           _passwordOptions(),
@@ -346,7 +416,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
                             _mode != _PdfMode.imageToPdf &&
                             _mode != _PdfMode.compress &&
                             _files.isNotEmpty &&
-                            _nativePdfSupported) ...[
+                            _renderSupported) ...[
                           const SizedBox(height: 18),
                           _previewSection(),
                         ],
@@ -361,8 +431,12 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
                                         ? '按实际版面自动寻找中缝，避免切字；自动选择更清晰的 A4 纵向或横向，不重新渲染，文字仍可选择。'
                                         : _mode == _PdfMode.imageToPdf
                                             ? '每张图片一页，按选择顺序合成；图片直接嵌入 PDF，不重新渲染。'
-                                            : '合并、拆分与旋转不重新编码页面内容，清晰度不变。',
-                                style: const TextStyle(
+                                            : _mode == _PdfMode.extract
+                                                ? '提取后的页面会合并为一个新 PDF，按填写顺序排列，可重复选页。'
+                                                : _mode == _PdfMode.pdfToImage
+                                                    ? '逐页按系统渲染器栅格化；多页结果打包为 ZIP，文字将不可再选中。'
+                                                    : '合并、拆分与旋转不重新编码页面内容，清晰度不变。',
+                                style: TextStyle(
                                   fontSize: 12,
                                   color: AppColors.textSecondary,
                                 ),
@@ -403,7 +477,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
                     _resultCard(_savedPath!),
                   ],
                   const SizedBox(height: 20),
-                  const Text(
+                  Text(
                     '合并、拆分、旋转与 A3 转 A4 不支持已加密的 PDF；加密 PDF 请先用「解密」解锁。'
                     '带数字签名或结构损坏的文件会明确报错。',
                     style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
@@ -459,7 +533,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
           ),
         ],
         const SizedBox(height: 6),
-        const Text(
+        Text(
           '密码只在本机处理，不会上传，也不会被保存。',
           style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
         ),
@@ -482,7 +556,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
             ),
             Text(
               count == null ? '无法读取页数' : '共 $count 页',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 11.5,
                 color: AppColors.textSecondary,
               ),
@@ -521,7 +595,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
                 future: _pagePreview(index),
                 builder: (context, snapshot) {
                   if (snapshot.hasError) {
-                    return const Center(
+                    return Center(
                       child: Icon(
                         Icons.broken_image_outlined,
                         size: 20,
@@ -553,7 +627,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
           const SizedBox(height: 4),
           Text(
             '第 ${index + 1} 页',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 10.5,
               color: AppColors.textSecondary,
             ),
@@ -660,7 +734,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
                 ),
                 Text(
                   formatBytes(_files[i].size),
-                  style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                  style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
                 ),
                 IconButton(
                   tooltip: '移除',
@@ -680,12 +754,12 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
         if (imageMode)
           Text(
             '已选择 ${_files.length} 张图片',
-            style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+            style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
           )
         else if (_mode != _PdfMode.merge)
           Text(
             _pageCount == null ? '已选择 1 个文件' : '共 $_pageCount 页',
-            style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+            style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
           ),
         const SizedBox(height: 6),
         OutlinedButton.icon(
@@ -714,7 +788,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.upload_file_rounded, size: 30, color: AppColors.primary),
+              Icon(Icons.upload_file_rounded, size: 30, color: AppColors.primary),
               const SizedBox(height: 10),
               Text(
                 title,
@@ -723,7 +797,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
               const SizedBox(height: 4),
               Text(
                 subtitle,
-                style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
               ),
             ],
           ),
@@ -736,14 +810,53 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          value: _everyPage,
-          onChanged: _busy ? null : (value) => setState(() => _everyPage = value),
-          title: const Text('每页拆成一个 PDF', style: TextStyle(fontSize: 13)),
+        SegmentedButton<_SplitMode>(
+          showSelectedIcon: false,
+          style: ButtonStyle(
+            visualDensity: VisualDensity.compact,
+            textStyle: WidgetStateProperty.all(const TextStyle(fontSize: 12)),
+          ),
+          segments: const [
+            ButtonSegment(value: _SplitMode.everyPage, label: Text('每页')),
+            ButtonSegment(value: _SplitMode.everyN, label: Text('每 N 页')),
+            ButtonSegment(value: _SplitMode.equalParts, label: Text('等分')),
+            ButtonSegment(value: _SplitMode.ranges, label: Text('页码范围')),
+          ],
+          selected: {_splitMode},
+          onSelectionChanged: _busy
+              ? null
+              : (values) => setState(() => _splitMode = values.first),
         ),
-        if (!_everyPage)
+        const SizedBox(height: 10),
+        if (_splitMode == _SplitMode.everyPage)
+          Text(
+            '每一页拆成一个独立的 PDF。',
+            style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+          )
+        else if (_splitMode == _SplitMode.everyN)
+          TextField(
+            controller: _splitNController,
+            enabled: !_busy,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: '每份页数',
+              hintText: '例如 2（每 2 页拆一份）',
+              isDense: true,
+            ),
+          )
+        else if (_splitMode == _SplitMode.equalParts)
+          TextField(
+            controller: _partsController,
+            enabled: !_busy,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(
+              labelText: '拆分份数',
+              hintText: '例如 3',
+              helperText: _pageCount == null ? null : '当前 PDF 共 $_pageCount 页，页数尽量平均分配',
+              isDense: true,
+            ),
+          )
+        else
           TextField(
             controller: _rangesController,
             enabled: !_busy,
@@ -754,8 +867,69 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
             ),
           ),
         const SizedBox(height: 6),
-        const Text(
+        Text(
           '拆分结果会打包成一个 ZIP 文件。',
+          style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+        ),
+      ],
+    );
+  }
+
+  Widget _extractOptions() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _rangesController,
+          enabled: !_busy,
+          decoration: const InputDecoration(
+            labelText: '要提取的页码',
+            hintText: '例如 1-3,5（按填写顺序合并为一个 PDF）',
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '可重复选页；页码超出范围会明确报错。',
+          style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+        ),
+      ],
+    );
+  }
+
+  Widget _pdfToImageOptions() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text(
+              '图片格式',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(width: 12),
+            SegmentedButton<int>(
+              showSelectedIcon: false,
+              style: ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                textStyle: WidgetStateProperty.all(const TextStyle(fontSize: 12.5)),
+              ),
+              segments: const [
+                ButtonSegment(value: 0, label: Text('PNG')),
+                ButtonSegment(value: 1, label: Text('JPG')),
+              ],
+              selected: {_pdfImageFormat},
+              onSelectionChanged: _busy
+                  ? null
+                  : (values) => setState(() => _pdfImageFormat = values.first),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          _renderSupported
+              ? '逐页渲染为图片；单页直接输出图片，多页自动打包为 ZIP。'
+              : '当前平台不支持系统 PDF 渲染，暂不能转图片。',
           style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
         ),
       ],
@@ -843,7 +1017,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
           ],
         ),
         const SizedBox(height: 6),
-        const Text(
+        Text(
           '选择「原始尺寸」时页面与图片等大；否则等比缩放并居中，不裁切。',
           style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
         ),
@@ -863,12 +1037,12 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.error_outline_rounded, color: AppColors.danger, size: 20),
+          Icon(Icons.error_outline_rounded, color: AppColors.danger, size: 20),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(fontSize: 12.5, height: 1.55, color: AppColors.danger),
+              style: TextStyle(fontSize: 12.5, height: 1.55, color: AppColors.danger),
             ),
           ),
         ],
@@ -882,7 +1056,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
               Icon(Icons.check_circle_rounded, color: AppColors.success, size: 20),
               SizedBox(width: 8),
@@ -892,7 +1066,7 @@ class _PdfToolsPageState extends State<PdfToolsPage> {
           const SizedBox(height: 10),
           Text(
             path,
-            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
           ),
           const SizedBox(height: 14),
           Wrap(

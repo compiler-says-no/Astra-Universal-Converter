@@ -89,6 +89,67 @@ class PdfTools {
     ];
   }
 
+  /// 按页码范围提取并合并为一个 PDF（保持给定顺序，可重复选页）。
+  static Uint8List extract(Uint8List pdf, List<PdfPageRange> ranges) {
+    final document = _PdfDocument.parse(pdf);
+    final count = document.pages.length;
+    final pages = <_Page>[];
+    for (final range in ranges) {
+      if (range.start < 1 || range.end < range.start || range.end > count) {
+        throw PdfToolException(
+          '页面范围 ${range.start}-${range.end} 无效（共 $count 页）',
+        );
+      }
+      for (var index = range.start; index <= range.end; index++) {
+        pages.add(document.pages[index - 1]);
+      }
+    }
+    if (pages.isEmpty) {
+      throw PdfToolException('没有可提取的页面');
+    }
+    return _build(document, pages);
+  }
+
+  /// 每 N 页拆成一个 PDF。
+  static List<Uint8List> splitEveryNPages(Uint8List pdf, int pagesPerPart) {
+    if (pagesPerPart < 1) {
+      throw PdfToolException('每份页数必须大于 0');
+    }
+    final document = _PdfDocument.parse(pdf);
+    final count = document.pages.length;
+    if (count == 0) {
+      throw PdfToolException('PDF 没有页面');
+    }
+    final result = <Uint8List>[];
+    for (var start = 0; start < count; start += pagesPerPart) {
+      final end = (start + pagesPerPart).clamp(0, count);
+      result.add(_build(document, document.pages.sublist(start, end)));
+    }
+    return result;
+  }
+
+  /// 等分成若干份（页数尽量平均，前面的份数多 1 页）。
+  static List<Uint8List> splitIntoParts(Uint8List pdf, int parts) {
+    final document = _PdfDocument.parse(pdf);
+    final count = document.pages.length;
+    if (parts < 1) {
+      throw PdfToolException('拆分份数必须大于 0');
+    }
+    if (parts > count) {
+      throw PdfToolException('拆分份数 $parts 超过总页数 $count');
+    }
+    final base = count ~/ parts;
+    final remainder = count % parts;
+    final result = <Uint8List>[];
+    var offset = 0;
+    for (var part = 0; part < parts; part++) {
+      final size = base + (part < remainder ? 1 : 0);
+      result.add(_build(document, document.pages.sublist(offset, offset + size)));
+      offset += size;
+    }
+    return result;
+  }
+
   /// 旋转指定页面（1-based 页号集合；空集合表示全部页面），degrees 只允许 90/180/270。
   static Uint8List rotate(
     Uint8List pdf, {

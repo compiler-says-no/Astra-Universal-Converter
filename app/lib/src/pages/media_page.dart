@@ -31,6 +31,7 @@ class _MediaPageState extends State<MediaPage> {
   int _bitrate = 192;
   String _container = 'mp4';
   String _quality = 'highest';
+  String _videoTarget = 'video';
   bool _busy = false;
   String? _error;
   String? _resultPath;
@@ -100,7 +101,12 @@ class _MediaPageState extends State<MediaPage> {
     final stem = p.basenameWithoutExtension(_file?.name ?? '输出');
     return switch (_kind) {
       _MediaKind.audio => '$stem-转换.$_audioFormat',
-      _MediaKind.video => '$stem-转换.$_container',
+      _MediaKind.video => switch (_videoTarget) {
+        'gif' => '$stem.gif',
+        'webp' => '$stem.webp',
+        'frames' => '$stem-帧.zip',
+        _ => '$stem-转换.$_container',
+      },
       _MediaKind.extract => '$stem-音频.m4a',
     };
   }
@@ -132,11 +138,27 @@ class _MediaPageState extends State<MediaPage> {
           format: _audioFormat,
           bitrate: _bitrate * 1000,
         ),
-        _MediaKind.video => await MediaService.convertVideo(
-          input: file.path,
-          output: output,
-          preset: _quality,
-        ),
+        _MediaKind.video => switch (_videoTarget) {
+          'gif' => await MediaService.videoToAnimation(
+              input: file.path,
+              output: output,
+              format: 'gif',
+            ),
+          'webp' => await MediaService.videoToAnimation(
+              input: file.path,
+              output: output,
+              format: 'webp',
+            ),
+          'frames' => await MediaService.extractVideoFramesZip(
+              input: file.path,
+              output: output,
+            ),
+          _ => await MediaService.convertVideo(
+              input: file.path,
+              output: output,
+              preset: _quality,
+            ),
+        },
         _MediaKind.extract => await MediaService.extractAudio(
           input: file.path,
           output: output,
@@ -204,7 +226,7 @@ class _MediaPageState extends State<MediaPage> {
                   const SizedBox(height: 8),
                   Text(
                     '音视频转码与文字识别使用 ${MediaService.engineDescription}，在本机完成，不联网、不上传。',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
                       color: AppColors.textSecondary,
                     ),
@@ -248,7 +270,7 @@ class _MediaPageState extends State<MediaPage> {
   }
 
   Widget _unsupportedCard() {
-    return const AppCard(
+    return AppCard(
       color: AppColors.warningBg,
       borderColor: Color(0xFFF3DDB4),
       child: Column(
@@ -335,7 +357,7 @@ class _MediaPageState extends State<MediaPage> {
                               : '导出直接写入你选择的位置，不会把视频整段读进内存。',
                         _MediaKind.extract => '从视频中提取音轨并保存为 M4A（AAC）。',
                       },
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         color: AppColors.textSecondary,
                       ),
@@ -378,7 +400,7 @@ class _MediaPageState extends State<MediaPage> {
         const SizedBox(height: 20),
         Text(
           MediaService.formatNote,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 11.5,
             height: 1.6,
             color: AppColors.textSecondary,
@@ -403,7 +425,7 @@ class _MediaPageState extends State<MediaPage> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(
+                Icon(
                   Icons.upload_file_rounded,
                   size: 30,
                   color: AppColors.primary,
@@ -436,7 +458,7 @@ class _MediaPageState extends State<MediaPage> {
                           .map((extension) => extension.toUpperCase())
                           .join(' / '),
                   },
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11.5,
                     color: AppColors.textSecondary,
                   ),
@@ -482,7 +504,7 @@ class _MediaPageState extends State<MediaPage> {
                     const SizedBox(height: 2),
                     Text(
                       _describe(file),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
                         color: AppColors.textSecondary,
                       ),
@@ -582,31 +604,7 @@ class _MediaPageState extends State<MediaPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          '输出容器',
-          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          children: [
-            for (final option in [('mp4', 'MP4'), ('mov', 'MOV')].where(
-              (option) => MediaService.videoContainers.contains(option.$1),
-            ))
-              ChoiceChip(
-                label: Text(option.$2),
-                selected: _container == option.$1,
-                onSelected: _busy
-                    ? null
-                    : (_) => setState(() {
-                        _container = option.$1;
-                        _resultPath = null;
-                      }),
-              ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        const Text(
-          '分辨率',
+          '输出类型',
           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 8),
@@ -614,30 +612,95 @@ class _MediaPageState extends State<MediaPage> {
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final option in [
-              ('highest', Platform.isWindows ? '自动质量' : '最高质量'),
-              ('1080p', '1080p'),
-              ('720p', '720p'),
-              ('540p', '540p'),
-            ].where((option) => MediaService.videoPresets.contains(option.$1)))
+            for (final option in const [
+              ('video', '视频（MP4 / MOV）'),
+              ('gif', 'GIF 动图'),
+              ('webp', 'WebP 动图'),
+              ('frames', 'PNG 抽帧（ZIP）'),
+            ])
               ChoiceChip(
                 label: Text(option.$2),
-                selected: _quality == option.$1,
+                selected: _videoTarget == option.$1,
                 onSelected: _busy
                     ? null
-                    : (_) => setState(() => _quality = option.$1),
+                    : (_) => setState(() {
+                        _videoTarget = option.$1;
+                        _resultPath = null;
+                      }),
               ),
           ],
         ),
-        const SizedBox(height: 10),
-        const Text(
-          '画质预设由系统决定编码参数；4K 素材选 1080p / 720p 可显著减小体积。',
-          style: TextStyle(
-            fontSize: 11.5,
-            height: 1.6,
-            color: AppColors.textSecondary,
+        const SizedBox(height: 16),
+        if (_videoTarget != 'video') ...[
+          Text(
+            _videoTarget == 'frames'
+                ? '抽帧默认每秒 1 帧、宽 1280 px、最多 60 帧，按 PNG 打包为 ZIP。'
+                : '动图默认 12 fps、宽 480 px、最多 120 帧，帧由系统提取后编码；仅保留画面，不保留音轨。',
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.6,
+              color: AppColors.textSecondary,
+            ),
           ),
-        ),
+        ] else ...[
+          const Text(
+            '输出容器',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final option in [('mp4', 'MP4'), ('mov', 'MOV')].where(
+                (option) => MediaService.videoContainers.contains(option.$1),
+              ))
+                ChoiceChip(
+                  label: Text(option.$2),
+                  selected: _container == option.$1,
+                  onSelected: _busy
+                      ? null
+                      : (_) => setState(() {
+                          _container = option.$1;
+                          _resultPath = null;
+                        }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            '分辨率',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final option in [
+                ('highest', Platform.isWindows ? '自动质量' : '最高质量'),
+                ('1080p', '1080p'),
+                ('720p', '720p'),
+                ('540p', '540p'),
+              ].where((option) => MediaService.videoPresets.contains(option.$1)))
+                ChoiceChip(
+                  label: Text(option.$2),
+                  selected: _quality == option.$1,
+                  onSelected: _busy
+                      ? null
+                      : (_) => setState(() => _quality = option.$1),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '画质预设由系统决定编码参数；4K 素材选 1080p / 720p 可显著减小体积。',
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.6,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -649,7 +712,7 @@ class _MediaPageState extends State<MediaPage> {
         color: AppColors.background,
         borderRadius: BorderRadius.circular(10),
       ),
-      child: const Text(
+      child: Text(
         '提取出的音轨为 M4A（AAC），适合直接播放、转字幕或做语音识别的前置音频。',
         style: TextStyle(
           fontSize: 12,
@@ -743,7 +806,7 @@ class _MediaPageState extends State<MediaPage> {
                       ),
                       Text(
                         formatBytes(file.size),
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11.5,
                           color: AppColors.textSecondary,
                         ),
@@ -793,7 +856,7 @@ class _MediaPageState extends State<MediaPage> {
                       file == null
                           ? '扫描件与截图都可以；PDF 会逐页渲染后识别。'
                           : '将在本机逐页识别，不上传任何内容。',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         color: AppColors.textSecondary,
                       ),
@@ -836,7 +899,7 @@ class _MediaPageState extends State<MediaPage> {
         const SizedBox(height: 20),
         Text(
           MediaService.ocrNote,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 11.5,
             height: 1.6,
             color: AppColors.textSecondary,
@@ -869,7 +932,7 @@ class _MediaPageState extends State<MediaPage> {
               const Spacer(),
               Text(
                 '${result.pages} 页 · ${text.characters.length} 字',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11.5,
                   color: AppColors.textSecondary,
                 ),
@@ -895,7 +958,7 @@ class _MediaPageState extends State<MediaPage> {
               child: SingleChildScrollView(
                 child: SelectableText(
                   text,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
                     height: 1.75,
                     color: AppColors.textPrimary,
@@ -961,16 +1024,16 @@ class _MediaPageState extends State<MediaPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(
+          Icon(
             Icons.error_outline_rounded,
             color: AppColors.danger,
             size: 20,
           ),
-          const SizedBox(width: 10),
+          SizedBox(width: 10),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
                 height: 1.55,
                 color: AppColors.danger,
@@ -988,7 +1051,7 @@ class _MediaPageState extends State<MediaPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
               Icon(
                 Icons.check_circle_rounded,
@@ -1005,12 +1068,12 @@ class _MediaPageState extends State<MediaPage> {
           const SizedBox(height: 10),
           Text(
             path,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
               color: AppColors.textSecondary,
             ),
           ),
-          const SizedBox(height: 14),
+          SizedBox(height: 14),
           Wrap(
             spacing: 10,
             children: [

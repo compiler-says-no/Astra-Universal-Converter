@@ -46,6 +46,28 @@ class FormatVisual {
         return const FormatVisual(Icons.photo_camera_rounded, Color(0xFF2563EB), 'HEIC');
       case FileFormat.avif:
         return const FormatVisual(Icons.photo_size_select_actual_rounded, Color(0xFF7E22CE), 'AVIF');
+      case FileFormat.json:
+        return const FormatVisual(Icons.data_object_rounded, Color(0xFFB45309), 'JSON');
+      case FileFormat.yaml:
+        return const FormatVisual(Icons.subject_rounded, Color(0xFF9333EA), 'YAML');
+      case FileFormat.toml:
+        return const FormatVisual(Icons.settings_suggest_rounded, Color(0xFF0F766E), 'TOML');
+      case FileFormat.xml:
+        return const FormatVisual(Icons.code_rounded, Color(0xFF475569), 'XML');
+      case FileFormat.geojson:
+        return const FormatVisual(Icons.public_rounded, Color(0xFF0E7490), 'GEOJSON');
+      case FileFormat.kml:
+        return const FormatVisual(Icons.map_rounded, Color(0xFF15803D), 'KML');
+      case FileFormat.gpx:
+        return const FormatVisual(Icons.route_rounded, Color(0xFFB91C1C), 'GPX');
+      case FileFormat.stl:
+        return const FormatVisual(Icons.view_in_ar_rounded, Color(0xFF2563EB), 'STL');
+      case FileFormat.obj:
+        return const FormatVisual(Icons.category_rounded, Color(0xFF7C3AED), 'OBJ');
+      case FileFormat.glb:
+        return const FormatVisual(Icons.view_in_ar_outlined, Color(0xFFDB2777), 'GLB');
+      case FileFormat.zip:
+        return const FormatVisual(Icons.folder_zip_rounded, Color(0xFFCA8A04), 'ZIP');
     }
   }
 }

@@ -1,7 +1,9 @@
 import 'dart:io';
 
+import 'package:converter_core/converter_core.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -120,9 +122,14 @@ class MediaService {
 
   static List<String> get audioOutputFormats {
     if (Platform.isAndroid || Platform.isIOS) return const ['m4a'];
-    if (Platform.isWindows) return const ['m4a', 'wav'];
-    return const ['m4a', 'alac', 'wav', 'aiff', 'caf'];
+    if (Platform.isWindows) return const ['m4a', 'wav', 'flac'];
+    return const ['m4a', 'alac', 'wav', 'aiff', 'caf', 'flac'];
   }
+
+  /// 视频动图/抽帧输出：由系统提取帧，再用纯 Dart 编码为 GIF / WebP / ZIP。
+  static bool get supportsFrameExtraction => isSupported;
+
+  static List<String> get videoAnimationTargets => const ['gif', 'webp', 'frames'];
 
   static List<String> get videoContainers {
     if (Platform.isMacOS || Platform.isIOS) return const ['mp4', 'mov'];
@@ -136,18 +143,18 @@ class MediaService {
 
   static String get formatNote {
     if (Platform.isAndroid) {
-      return '音频输出 M4A（AAC）；视频输出 MP4（H.264/AAC），支持最高质量、1080p、720p、540p。'
+      return '音频输出 M4A（AAC）；视频输出 MP4（H.264/AAC）或 GIF / WebP 动图、PNG 抽帧（ZIP）。'
           '源文件能否处理取决于设备解码器；MKV、AVI、WebM 等不在选择范围内。';
     }
     if (Platform.isIOS) {
-      return '音频输出 M4A（AAC）；视频输出 MP4 / MOV，支持最高质量、1080p、720p、540p。'
+      return '音频输出 M4A（AAC）；视频输出 MP4 / MOV 或 GIF / WebP 动图、PNG 抽帧（ZIP）。'
           '源文件编码必须受 iOS 系统支持。';
     }
     if (Platform.isWindows) {
-      return '音频输出 M4A（AAC）/ WAV；视频输出 MP4，支持自动质量、1080p、720p。'
+      return '音频输出 M4A（AAC）/ WAV / FLAC；视频输出 MP4 或 GIF / WebP 动图、PNG 抽帧（ZIP）。'
           '源文件能否处理取决于 Windows 已安装的编解码器。';
     }
-    return '音频输出 M4A（AAC）、ALAC、WAV、AIFF、CAF；视频输出 MP4 / MOV。'
+    return '音频输出 M4A（AAC）、ALAC、WAV、AIFF、CAF、FLAC；视频输出 MP4 / MOV 或 GIF / WebP 动图、PNG 抽帧（ZIP）。'
         'MKV、AVI、WebM 等容器会在选择时过滤，避免假支持。';
   }
 
@@ -322,6 +329,106 @@ class MediaService {
     } on PlatformException catch (error) {
       throw MediaException(error.message ?? '提取音频失败。');
     }
+  }
+
+  /// 由系统提取视频帧（PNG 字节列表）。
+  static Future<List<Uint8List>> extractVideoFrames({
+    required String input,
+    double fps = 12,
+    int maxWidth = 480,
+    int maxFrames = 120,
+  }) async {
+    _ensureSupported();
+    try {
+      final result = await _channel.invokeListMethod<dynamic>('extractVideoFrames', {
+        'input': input,
+        'fps': fps,
+        'maxWidth': maxWidth,
+        'maxFrames': maxFrames,
+      });
+      if (result == null) return const [];
+      return [
+        for (final item in result)
+          if (item is Uint8List) item,
+      ];
+    } on PlatformException catch (error) {
+      throw MediaException(error.message ?? '视频抽帧失败。');
+    }
+  }
+
+  /// 视频转 GIF / WebP 动图（帧由系统提取，纯 Dart 编码）。
+  static Future<String> videoToAnimation({
+    required String input,
+    required String output,
+    required String format,
+    double fps = 12,
+    int maxWidth = 480,
+    int maxFrames = 120,
+  }) async {
+    final frames = await extractVideoFrames(
+      input: input,
+      fps: fps,
+      maxWidth: maxWidth,
+      maxFrames: maxFrames,
+    );
+    if (frames.isEmpty) {
+      throw MediaException('无法从视频中提取画面帧。');
+    }
+    final images = <img.Image>[];
+    for (final frame in frames) {
+      final decoded = img.decodeImage(frame);
+      if (decoded != null) images.add(decoded);
+    }
+    if (images.isEmpty) {
+      throw MediaException('提取到的画面帧无法解码。');
+    }
+    final durationMs = (1000 / fps).round();
+    final first = images.first;
+    first.frameDuration = durationMs;
+    for (var i = 1; i < images.length; i++) {
+      images[i].frameDuration = durationMs;
+      first.addFrame(images[i]);
+    }
+    final Uint8List encoded;
+    if (format == 'gif') {
+      encoded = img.encodeGif(first);
+    } else if (format == 'webp') {
+      encoded = img.encodeWebP(first, quality: 80);
+    } else {
+      throw MediaException('不支持的动图格式：$format');
+    }
+    final file = File(output);
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(encoded, flush: true);
+    return output;
+  }
+
+  /// 视频抽帧：每帧一个 PNG，打包为 ZIP。
+  static Future<String> extractVideoFramesZip({
+    required String input,
+    required String output,
+    double fps = 1,
+    int maxWidth = 1280,
+    int maxFrames = 60,
+  }) async {
+    final frames = await extractVideoFrames(
+      input: input,
+      fps: fps,
+      maxWidth: maxWidth,
+      maxFrames: maxFrames,
+    );
+    if (frames.isEmpty) {
+      throw MediaException('无法从视频中提取画面帧。');
+    }
+    final stem = p.basenameWithoutExtension(p.basename(output));
+    final zip = ZipTools.pack([
+      for (var i = 0; i < frames.length; i++)
+        (name: '$stem-帧${(i + 1).toString().padLeft(3, '0')}.png', bytes: frames[i]),
+    ]);
+    final file = File(output);
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(zip, flush: true);
+    return output;
   }
 }
 

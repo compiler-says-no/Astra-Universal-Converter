@@ -1,8 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:converter_core/converter_core.dart';
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 import '../controller/converter_controller.dart';
 import '../services/conversion_service.dart';
@@ -10,6 +14,7 @@ import '../services/history_store.dart';
 import '../theme.dart';
 import '../ui_helpers.dart';
 import '../widgets/common.dart';
+import '../widgets/crop_dialog.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.controller});
@@ -59,6 +64,10 @@ class _HomePageState extends State<HomePage> {
                       children: [
                         _header(wide),
                         const SizedBox(height: 26),
+                        if (ConversionService.isDesktop) ...[
+                          _watchCard(),
+                          const SizedBox(height: 16),
+                        ],
                         if (controller.isEmpty)
                           _dropCard(wide)
                         else ...[
@@ -113,7 +122,7 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 'Office、EPUB、字幕、图片与文本格式互转，全程在本机完成。',
                 style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
               ),
@@ -126,7 +135,7 @@ class _HomePageState extends State<HomePage> {
             color: AppColors.successBg,
             borderRadius: BorderRadius.circular(20),
           ),
-          child: const Row(
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(Icons.wifi_off_rounded, size: 14, color: AppColors.success),
@@ -144,6 +153,60 @@ class _HomePageState extends State<HomePage> {
         ),
       ],
     );
+  }
+
+  Widget _watchCard() {
+    final controller = widget.controller;
+    final folder = controller.watchFolder;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            controller.watching
+                ? Icons.folder_special_rounded
+                : Icons.folder_outlined,
+            size: 18,
+            color: controller.watching ? AppColors.success : AppColors.textSecondary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              folder == null
+                  ? '监控文件夹：选择文件夹后，新文件落入即自动按当前目标格式转换'
+                  : '监控文件夹：$folder${controller.watching ? '（监控中，目标：${controller.target?.label ?? '自动'}）' : '（已暂停）'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+          ),
+          TextButton(
+            onPressed: controller.pickWatchFolder,
+            child: Text(folder == null ? '选择文件夹' : '更换'),
+          ),
+          if (folder != null)
+            TextButton(
+              onPressed: controller.toggleWatch,
+              child: Text(controller.watching ? '停止监控' : '开始监控'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _extractZip() async {
+    final folder = await widget.controller.extractZip();
+    if (!mounted) return;
+    if (folder != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已解压到：$folder')),
+      );
+    }
   }
 
   Widget _dropCard(bool wide) {
@@ -174,7 +237,7 @@ class _HomePageState extends State<HomePage> {
                         width: 64,
                         height: 64,
                         decoration: BoxDecoration(
-                          gradient: const LinearGradient(
+                          gradient: LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
                             colors: [AppColors.primary, Color(0xFF72A0FF)],
@@ -203,7 +266,7 @@ class _HomePageState extends State<HomePage> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      const Text(
+                      Text(
                         'Office · EPUB · 字幕 · 图片 · 文本与表格\n全程离线，文件不会上传',
                         textAlign: TextAlign.center,
                         style: TextStyle(
@@ -242,7 +305,7 @@ class _HomePageState extends State<HomePage> {
               Expanded(
                 child: SectionTitle(
                   '待转换文件',
-                  subtitle: '共 ${controller.items.length} 个，按顺序依次转换',
+                  subtitle: '共 ${controller.items.length} 个，可拖拽排序，最多 3 路并行转换',
                 ),
               ),
               TextButton.icon(
@@ -258,19 +321,45 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
           const SizedBox(height: 4),
-          for (final item in controller.items) _queueRow(item),
+          ReorderableListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            itemCount: controller.items.length,
+            onReorder: controller.reorderItem,
+            itemBuilder: (context, index) {
+              final item = controller.items[index];
+              return KeyedSubtree(
+                key: ObjectKey(item),
+                child: _queueRow(item, index),
+              );
+            },
+          ),
           const SizedBox(height: 6),
         ],
       ),
     );
   }
 
-  Widget _queueRow(ConversionItem item) {
+  Widget _queueRow(ConversionItem item, int index) {
     final visual = FormatVisual.of(item.format);
+    final controller = widget.controller;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
+          if (!controller.busy)
+            ReorderableDragStartListener(
+              index: index,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Icon(
+                  Icons.drag_indicator_rounded,
+                  size: 18,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+            ),
           FormatBadge(icon: visual.icon, color: visual.color, size: 40),
           const SizedBox(width: 12),
           Expanded(
@@ -313,12 +402,27 @@ class _HomePageState extends State<HomePage> {
           ),
           const SizedBox(width: 8),
           _statusChip(item),
-          if (!widget.controller.busy)
+          if (!controller.busy) ...[
+            IconButton(
+              tooltip: '上移',
+              onPressed: index == 0 ? null : () => controller.moveItem(item, -1),
+              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              tooltip: '下移',
+              onPressed: index == controller.items.length - 1
+                  ? null
+                  : () => controller.moveItem(item, 1),
+              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+              visualDensity: VisualDensity.compact,
+            ),
             IconButton(
               tooltip: '移除',
-              onPressed: () => widget.controller.removeItem(item),
+              onPressed: () => controller.removeItem(item),
               icon: const Icon(Icons.close_rounded, size: 18),
             ),
+          ],
         ],
       ),
     );
@@ -384,13 +488,13 @@ class _HomePageState extends State<HomePage> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.info_outline_rounded,
+          Icon(Icons.info_outline_rounded,
               size: 17, color: AppColors.warning),
           const SizedBox(width: 9),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 height: 1.5,
                 color: AppColors.warning,
@@ -399,7 +503,7 @@ class _HomePageState extends State<HomePage> {
           ),
           IconButton(
             onPressed: widget.controller.clearNotice,
-            icon: const Icon(Icons.close_rounded,
+            icon: Icon(Icons.close_rounded,
                 size: 17, color: AppColors.warning),
             visualDensity: VisualDensity.compact,
           ),
@@ -430,7 +534,7 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(height: 5),
                 Text(
                   '${file.format.label} · ${formatBytes(file.size)}',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12.5,
                     color: AppColors.textSecondary,
                   ),
@@ -453,8 +557,38 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Widget _zipCard() {
+    final item = widget.controller.items.first;
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionTitle(
+            '解压压缩包',
+            subtitle: '${item.name} · ${formatBytes(item.size)}',
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'ZIP 内的文件将解压到所选文件夹；路径已做越界清洗，单文件上限 200 MB。',
+            style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _extractZip,
+            icon: const Icon(Icons.folder_zip_rounded, size: 18),
+            label: const Text('解压到文件夹…'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _targetCard(bool wide) {
     final controller = widget.controller;
+    if (controller.items.length == 1 &&
+        controller.items.first.format == FileFormat.zip) {
+      return _zipCard();
+    }
     final targets = controller.availableTargets;
     final target = controller.target;
 
@@ -518,7 +652,7 @@ class _HomePageState extends State<HomePage> {
           if (wide)
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Row(
                     children: [
                       Icon(Icons.lock_outline_rounded,
@@ -560,7 +694,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             const SizedBox(height: 10),
-            const Center(
+            Center(
               child: Text(
                 '文件不会离开设备，转换在后台离线执行',
                 style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
@@ -575,9 +709,73 @@ class _HomePageState extends State<HomePage> {
   Widget _imageOptions(FileFormat target) {
     final controller = widget.controller;
     final lossy = target == FileFormat.jpg || target == FileFormat.webp;
+    final crop = controller.imageCrop;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Row(
+          children: [
+            const SizedBox(
+              width: 76,
+              child: Text(
+                '预设',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+            DropdownButton<String>(
+              value: null,
+              hint: Text(
+                '选择预设快速套用',
+                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+              ),
+              underline: const SizedBox.shrink(),
+              style: TextStyle(fontSize: 13, color: AppColors.textPrimary),
+              items: [
+                for (final preset in controller.presets)
+                  DropdownMenuItem(
+                    value: preset.name,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(preset.name),
+                        if (preset.builtIn)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: Text(
+                              '内置',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+              onChanged: (name) {
+                if (name == null) return;
+                final preset = controller.presets
+                    .where((item) => item.name == name)
+                    .firstOrNull;
+                if (preset != null) controller.applyPreset(preset);
+              },
+            ),
+            const Spacer(),
+            TextButton(
+              onPressed: _savePresetDialog,
+              child: const Text('保存预设'),
+            ),
+            TextButton(
+              onPressed: _importPresets,
+              child: const Text('导入'),
+            ),
+            TextButton(
+              onPressed: _exportPresets,
+              child: const Text('导出'),
+            ),
+          ],
+        ),
         Row(
           children: [
             const SizedBox(
@@ -590,7 +788,7 @@ class _HomePageState extends State<HomePage> {
             DropdownButton<int>(
               value: controller.imageMaxDimension,
               underline: const SizedBox.shrink(),
-              style: const TextStyle(fontSize: 13, color: AppColors.textPrimary),
+              style: TextStyle(fontSize: 13, color: AppColors.textPrimary),
               items: const [
                 DropdownMenuItem(value: 0, child: Text('保持原始尺寸')),
                 DropdownMenuItem(value: 4096, child: Text('4096 px')),
@@ -632,7 +830,7 @@ class _HomePageState extends State<HomePage> {
                 child: Text(
                   '${controller.imageQuality}',
                   textAlign: TextAlign.right,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12.5,
                     color: AppColors.textSecondary,
                   ),
@@ -641,13 +839,141 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         ],
-        const SizedBox(height: 4),
-        const Text(
-          '动图只保留第一帧；JPEG 会将透明区域合成到白色背景。',
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            const SizedBox(
+              width: 76,
+              child: Text(
+                '裁剪 / 灰度',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: _openCropDialog,
+              icon: const Icon(Icons.crop_rounded, size: 16),
+              label: Text(crop.isFull ? '裁剪' : '已裁剪（点击修改）'),
+            ),
+            const SizedBox(width: 12),
+            FilterChip(
+              label: const Text('灰度'),
+              selected: controller.imageGrayscale,
+              onSelected: controller.setImageGrayscale,
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '动图只保留第一帧；JPEG 会将透明区域合成到白色背景。'
+          '预设可导入/导出为 JSON 文件，方便备份或分享。',
           style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
         ),
       ],
     );
+  }
+
+  Future<void> _openCropDialog() async {
+    final file = widget.controller.file;
+    if (file == null) return;
+    final result = await showDialog<ImageCrop>(
+      context: context,
+      builder: (context) => CropDialog(
+        imageBytes: file.bytes,
+        initial: widget.controller.imageCrop,
+      ),
+    );
+    if (result != null) widget.controller.setImageCrop(result);
+  }
+
+  Future<void> _savePresetDialog() async {
+    final nameController = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('保存为预设'),
+        content: TextField(
+          controller: nameController,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '预设名称',
+            hintText: '例如：公众号封面',
+          ),
+          onSubmitted: (value) => Navigator.of(context).pop(value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(nameController.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    nameController.dispose();
+    if (name == null || name.trim().isEmpty) return;
+    await widget.controller.saveCurrentAsPreset(name);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已保存预设：${name.trim()}')),
+    );
+  }
+
+  Future<void> _importPresets() async {
+    try {
+      final files = await FilePicker.pickFiles(
+        dialogTitle: '选择预设 JSON 文件',
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+      );
+      if (files.isEmpty) return;
+      final bytes = await files.first.readAsBytes();
+      final count = await widget.controller.importPresetsJson(utf8.decode(bytes));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已导入 $count 个预设')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导入失败：$error')),
+      );
+    }
+  }
+
+  Future<void> _exportPresets() async {
+    try {
+      final json = widget.controller.exportPresetsJson();
+      final bytes = Uint8List.fromList(utf8.encode(json));
+      if (ConversionService.isDesktop) {
+        final uri = await FilePicker.saveFile(
+          dialogTitle: '导出预设',
+          fileName: 'astra-presets.json',
+          bytes: bytes,
+          mimeType: 'application/json',
+        );
+        if (uri == null) return;
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('预设已导出')),
+        );
+      } else {
+        final folder = await ConversionService.documentsFolderPath();
+        final path = p.join(folder, 'astra-presets.json');
+        await File(path).writeAsBytes(bytes, flush: true);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('预设已导出：$path')),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导出失败：$error')),
+      );
+    }
   }
 
   Widget _busyCard() {
@@ -682,7 +1008,7 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 4),
             Text(
               '已完成 ${widget.controller.completedCount}/${widget.controller.items.length}',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 color: AppColors.textSecondary,
               ),
@@ -699,7 +1025,7 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             '大文件或生成 PDF 时可能需要几秒钟，请保持应用在前台。',
             style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
           ),
@@ -719,12 +1045,12 @@ class _HomePageState extends State<HomePage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.error_outline_rounded, color: AppColors.danger, size: 20),
+          Icon(Icons.error_outline_rounded, color: AppColors.danger, size: 20),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13,
                 height: 1.55,
                 color: AppColors.danger,
@@ -733,7 +1059,7 @@ class _HomePageState extends State<HomePage> {
           ),
           IconButton(
             onPressed: widget.controller.clearError,
-            icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.danger),
+            icon: Icon(Icons.close_rounded, size: 18, color: AppColors.danger),
             visualDensity: VisualDensity.compact,
           ),
         ],
@@ -758,11 +1084,11 @@ class _HomePageState extends State<HomePage> {
               Container(
                 width: 40,
                 height: 40,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   color: AppColors.successBg,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.check_rounded, color: AppColors.success, size: 22),
+                child: Icon(Icons.check_rounded, color: AppColors.success, size: 22),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -776,7 +1102,7 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(height: 4),
                     Text(
                       '${result.suggestedFileName} · ${formatBytes(result.bytes.length)}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         color: AppColors.textSecondary,
                       ),
@@ -808,7 +1134,7 @@ class _HomePageState extends State<HomePage> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Padding(
+                          Padding(
                             padding: EdgeInsets.only(top: 2),
                             child: Icon(
                               Icons.info_outline_rounded,
@@ -820,7 +1146,7 @@ class _HomePageState extends State<HomePage> {
                           Expanded(
                             child: Text(
                               warning,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
                                 height: 1.5,
                                 color: AppColors.warning,
@@ -845,15 +1171,15 @@ class _HomePageState extends State<HomePage> {
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.check_circle_outline_rounded,
+                  Icon(Icons.check_circle_outline_rounded,
                       size: 15, color: AppColors.success),
-                  const SizedBox(width: 8),
+                  SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       saved,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
                         color: AppColors.textSecondary,
                       ),
@@ -869,9 +1195,14 @@ class _HomePageState extends State<HomePage> {
             runSpacing: 10,
             children: [
               FilledButton.icon(
-                onPressed: _save,
+                onPressed: () => _save(saveAs: false),
                 icon: const Icon(Icons.save_alt_rounded, size: 18),
-                label: Text(saved == null ? '保存文件' : '再次保存'),
+                label: Text(saved == null ? '保存到源文件旁' : '再次保存'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _save(saveAs: true),
+                icon: const Icon(Icons.drive_file_move_outline, size: 18),
+                label: const Text('另存为…'),
               ),
               if (saved != null)
                 Builder(
@@ -903,7 +1234,7 @@ class _HomePageState extends State<HomePage> {
           ),
           if (!wide) ...[
             const SizedBox(height: 12),
-            const Text(
+            Text(
               '移动端保存到应用文档目录，可通过「分享」发送到其他应用。',
               style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
             ),
@@ -936,14 +1267,14 @@ class _HomePageState extends State<HomePage> {
               Container(
                 width: 40,
                 height: 40,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   color: AppColors.successBg,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.done_all_rounded,
+                child: Icon(Icons.done_all_rounded,
                     color: AppColors.success, size: 22),
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -959,7 +1290,7 @@ class _HomePageState extends State<HomePage> {
                     Text(
                       '成功 $done · 失败 $failed'
                       '${canceled > 0 ? ' · 取消 $canceled' : ''}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         color: AppColors.textSecondary,
                       ),
@@ -1011,7 +1342,7 @@ class _HomePageState extends State<HomePage> {
                       ConversionStatus.canceled => '已取消',
                       _ => '未完成',
                     },
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
                       color: AppColors.textSecondary,
                     ),
@@ -1032,22 +1363,27 @@ class _HomePageState extends State<HomePage> {
                 folder,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11.5,
                   color: AppColors.textSecondary,
                 ),
               ),
             ),
           ],
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           Wrap(
             spacing: 10,
             runSpacing: 10,
             children: [
               FilledButton.icon(
-                onPressed: done == 0 ? null : _saveAll,
+                onPressed: done == 0 ? null : () => _saveAll(saveAs: false),
                 icon: const Icon(Icons.save_alt_rounded, size: 18),
-                label: Text(folder == null ? '保存全部' : '重新保存全部'),
+                label: Text(folder == null ? '保存全部到源文件旁' : '重新保存全部'),
+              ),
+              OutlinedButton.icon(
+                onPressed: done == 0 ? null : () => _saveAll(saveAs: true),
+                icon: const Icon(Icons.drive_file_move_outline, size: 18),
+                label: const Text('另存到文件夹…'),
               ),
               if (folder != null && ConversionService.isDesktop)
                 OutlinedButton.icon(
@@ -1062,8 +1398,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _saveAll() async {
-    final folder = await widget.controller.saveAll();
+  Future<void> _saveAll({bool saveAs = false}) async {
+    final folder = await widget.controller.saveAll(saveAs: saveAs);
     if (!mounted || folder == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1073,8 +1409,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _save() async {
-    final path = await widget.controller.save();
+  Future<void> _save({bool saveAs = false}) async {
+    final path = await widget.controller.save(saveAs: saveAs);
     if (!mounted) return;
     if (path != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1101,11 +1437,11 @@ class _HomePageState extends State<HomePage> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(vertical: 30),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: AppColors.border),
             ),
-            child: const Center(
+            child: Center(
               child: Text(
                 '还没有转换记录，选择文件开始第一次转换。',
                 style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
@@ -1120,6 +1456,9 @@ class _HomePageState extends State<HomePage> {
                   entry: entry,
                   wide: wide,
                   onOpen: () => widget.controller.openHistory(entry),
+                  onOpenWithOther: () =>
+                      widget.controller.openHistoryWithOther(entry),
+                  onReconvert: () => widget.controller.reconvert(entry),
                   onDelete: () => widget.controller.removeHistory(entry),
                   onReveal: () => ConversionService.revealInFolder(entry.outputPath),
                 ),
@@ -1147,7 +1486,7 @@ class _TargetTile extends StatelessWidget {
     return Material(
       color: selected
           ? AppColors.primary.withValues(alpha: 0.06)
-          : Colors.white,
+          : AppColors.surface,
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
         onTap: onTap,
@@ -1171,11 +1510,11 @@ class _TargetTile extends StatelessWidget {
                   Icon(visual.icon, size: 19, color: visual.color),
                   const Spacer(),
                   if (selected)
-                    const Icon(Icons.check_circle_rounded,
+                    Icon(Icons.check_circle_rounded,
                         size: 16, color: AppColors.primary),
                 ],
               ),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Text(
                 format.label,
                 maxLines: 1,
@@ -1185,7 +1524,7 @@ class _TargetTile extends StatelessWidget {
               const SizedBox(height: 3),
               Text(
                 format.extension.toUpperCase(),
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 10.5,
                   color: AppColors.textSecondary,
                   letterSpacing: 0.4,
@@ -1204,6 +1543,8 @@ class _HistoryRow extends StatelessWidget {
     required this.entry,
     required this.wide,
     required this.onOpen,
+    required this.onOpenWithOther,
+    required this.onReconvert,
     required this.onDelete,
     required this.onReveal,
   });
@@ -1211,6 +1552,8 @@ class _HistoryRow extends StatelessWidget {
   final HistoryEntry entry;
   final bool wide;
   final VoidCallback onOpen;
+  final VoidCallback onOpenWithOther;
+  final VoidCallback onReconvert;
   final VoidCallback onDelete;
   final VoidCallback onReveal;
 
@@ -1225,13 +1568,19 @@ class _HistoryRow extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppColors.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppColors.border),
       ),
       child: Row(
         children: [
-          FormatBadge(icon: visual.icon, color: visual.color, size: 38),
+          _HistoryThumb(
+            path: entry.outputPath,
+            format: target,
+            icon: visual.icon,
+            color: visual.color,
+            exists: exists,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -1259,8 +1608,18 @@ class _HistoryRow extends StatelessWidget {
           if (wide)
             Text(
               formatTime(entry.createdAt),
-              style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+              style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
             ),
+          IconButton(
+            tooltip: '再转一次',
+            onPressed: onReconvert,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+          ),
+          IconButton(
+            tooltip: '用其他应用打开',
+            onPressed: exists ? onOpenWithOther : null,
+            icon: const Icon(Icons.launch_rounded, size: 18),
+          ),
           IconButton(
             tooltip: '打开文件',
             onPressed: exists ? onOpen : null,
@@ -1279,5 +1638,71 @@ class _HistoryRow extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// 历史记录缩略图：图片直接读取，PDF 渲染首页，其他格式显示格式图标。
+class _HistoryThumb extends StatelessWidget {
+  const _HistoryThumb({
+    required this.path,
+    required this.format,
+    required this.icon,
+    required this.color,
+    required this.exists,
+  });
+
+  final String path;
+  final FileFormat format;
+  final IconData icon;
+  final Color color;
+  final bool exists;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget fallback() => FormatBadge(icon: icon, color: color, size: 38);
+    if (!exists) return fallback();
+    if (format.isImage) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(9),
+        child: Image.file(
+          File(path),
+          width: 38,
+          height: 38,
+          fit: BoxFit.cover,
+          cacheWidth: 96,
+          errorBuilder: (_, _, _) => fallback(),
+        ),
+      );
+    }
+    if (format == FileFormat.pdf) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(9),
+        child: FutureBuilder<Uint8List>(
+          future: _pdfThumb(path),
+          builder: (context, snapshot) {
+            if (snapshot.hasData) {
+              return Image.memory(
+                snapshot.data!,
+                width: 38,
+                height: 38,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+              );
+            }
+            return fallback();
+          },
+        ),
+      );
+    }
+    return fallback();
+  }
+
+  static final Map<String, Future<Uint8List>> _cache = {};
+
+  static Future<Uint8List> _pdfThumb(String path) {
+    return _cache.putIfAbsent(path, () async {
+      final bytes = await File(path).readAsBytes();
+      return ConversionService.renderPdfPage(bytes, index: 0, width: 120);
+    });
   }
 }

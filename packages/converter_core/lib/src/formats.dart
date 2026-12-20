@@ -22,7 +22,18 @@ enum FileFormat {
   gif('gif', 'GIF 图片'),
   webp('webp', 'WebP 图片'),
   heic('heic', 'HEIC 图片'),
-  avif('avif', 'AVIF 图片');
+  avif('avif', 'AVIF 图片'),
+  json('json', 'JSON 数据'),
+  yaml('yaml', 'YAML 数据'),
+  toml('toml', 'TOML 配置'),
+  xml('xml', 'XML 数据'),
+  geojson('geojson', 'GeoJSON 地理数据'),
+  kml('kml', 'KML 地理数据'),
+  gpx('gpx', 'GPX 轨迹'),
+  stl('stl', 'STL 3D 模型'),
+  obj('obj', 'OBJ 3D 模型'),
+  glb('glb', 'GLB 3D 模型'),
+  zip('zip', 'ZIP 压缩包');
 
   const FileFormat(this.extension, this.label);
 
@@ -44,6 +55,25 @@ enum FileFormat {
       this == FileFormat.vtt ||
       this == FileFormat.ass;
 
+  /// 结构化数据格式（JSON / YAML / TOML / XML）。
+  bool get isStructured =>
+      this == FileFormat.json ||
+      this == FileFormat.yaml ||
+      this == FileFormat.toml ||
+      this == FileFormat.xml;
+
+  /// 地理矢量格式（GeoJSON / KML / GPX）。
+  bool get isGeo =>
+      this == FileFormat.geojson ||
+      this == FileFormat.kml ||
+      this == FileFormat.gpx;
+
+  /// 3D 网格格式（STL / OBJ / GLB）。
+  bool get isMesh =>
+      this == FileFormat.stl ||
+      this == FileFormat.obj ||
+      this == FileFormat.glb;
+
   /// 该格式在 v1 中可以直接转换到的目标格式。
   List<FileFormat> get supportedTargets => supportedTargetsOf[this] ?? const [];
 
@@ -58,6 +88,7 @@ enum FileFormat {
     if (ext == 'text') ext = 'txt';
     if (ext == 'jpeg' || ext == 'jpe') ext = 'jpg';
     if (ext == 'heif') ext = 'heic';
+    if (ext == 'yml') ext = 'yaml';
     for (final format in FileFormat.values) {
       if (format.extension == ext) return format;
     }
@@ -141,13 +172,35 @@ enum FileFormat {
         if (names.any((n) => n.startsWith('word/'))) return FileFormat.docx;
         if (names.any((n) => n.startsWith('xl/'))) return FileFormat.xlsx;
         if (names.any((n) => n.startsWith('ppt/'))) return FileFormat.pptx;
+        return FileFormat.zip;
       } catch (_) {
         // 损坏的 ZIP，继续按文本判断。
       }
     }
+    if (bytes.length >= 4 &&
+        utf8.decode(bytes.sublist(0, 4), allowMalformed: true) == 'glTF') {
+      return FileFormat.glb;
+    }
     return null;
   }
 }
+
+const List<FileFormat> _structuredTargets = [
+  FileFormat.json,
+  FileFormat.yaml,
+  FileFormat.toml,
+  FileFormat.xml,
+];
+
+const List<FileFormat> _docTargets = [
+  FileFormat.txt,
+  FileFormat.md,
+  FileFormat.html,
+  FileFormat.docx,
+  FileFormat.epub,
+  FileFormat.pdf,
+  FileFormat.pptx,
+];
 
 const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
   FileFormat.txt: [
@@ -158,6 +211,8 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.epub,
     FileFormat.pdf,
     FileFormat.pptx,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
   FileFormat.md: [
     FileFormat.txt,
@@ -166,6 +221,8 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.epub,
     FileFormat.pdf,
     FileFormat.pptx,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
   FileFormat.html: [
     FileFormat.txt,
@@ -174,6 +231,8 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.epub,
     FileFormat.pdf,
     FileFormat.pptx,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
   FileFormat.csv: [
     FileFormat.xlsx,
@@ -182,6 +241,8 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.docx,
     FileFormat.pdf,
     FileFormat.pptx,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
   FileFormat.xlsx: [
     FileFormat.csv,
@@ -189,6 +250,8 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.txt,
     FileFormat.pdf,
     FileFormat.pptx,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
   FileFormat.docx: [
     FileFormat.txt,
@@ -197,12 +260,16 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.epub,
     FileFormat.pdf,
     FileFormat.pptx,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
   FileFormat.pptx: [
     FileFormat.txt,
     FileFormat.md,
     FileFormat.html,
     FileFormat.pdf,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
   FileFormat.pdf: [
     FileFormat.txt,
@@ -210,6 +277,8 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.html,
     FileFormat.docx,
     FileFormat.pptx,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
   FileFormat.epub: [
     FileFormat.txt,
@@ -218,33 +287,39 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.docx,
     FileFormat.pdf,
     FileFormat.pptx,
+    ..._structuredTargets,
+    FileFormat.zip,
   ],
-  FileFormat.srt: [FileFormat.vtt, FileFormat.ass, FileFormat.txt],
-  FileFormat.vtt: [FileFormat.srt, FileFormat.ass, FileFormat.txt],
-  FileFormat.ass: [FileFormat.srt, FileFormat.vtt, FileFormat.txt],
+  FileFormat.srt: [FileFormat.vtt, FileFormat.ass, FileFormat.txt, FileFormat.zip],
+  FileFormat.vtt: [FileFormat.srt, FileFormat.ass, FileFormat.txt, FileFormat.zip],
+  FileFormat.ass: [FileFormat.srt, FileFormat.vtt, FileFormat.txt, FileFormat.zip],
   FileFormat.png: [
     FileFormat.jpg,
     FileFormat.webp,
     FileFormat.gif,
     FileFormat.pdf,
+    FileFormat.zip,
   ],
   FileFormat.jpg: [
     FileFormat.png,
     FileFormat.webp,
     FileFormat.gif,
     FileFormat.pdf,
+    FileFormat.zip,
   ],
   FileFormat.gif: [
     FileFormat.png,
     FileFormat.jpg,
     FileFormat.webp,
     FileFormat.pdf,
+    FileFormat.zip,
   ],
   FileFormat.webp: [
     FileFormat.png,
     FileFormat.jpg,
     FileFormat.gif,
     FileFormat.pdf,
+    FileFormat.zip,
   ],
   FileFormat.heic: [
     FileFormat.png,
@@ -252,6 +327,7 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.webp,
     FileFormat.gif,
     FileFormat.pdf,
+    FileFormat.zip,
   ],
   FileFormat.avif: [
     FileFormat.png,
@@ -259,5 +335,67 @@ const Map<FileFormat, List<FileFormat>> supportedTargetsOf = {
     FileFormat.webp,
     FileFormat.gif,
     FileFormat.pdf,
+    FileFormat.zip,
   ],
+  FileFormat.json: [
+    FileFormat.yaml,
+    FileFormat.toml,
+    FileFormat.xml,
+    ..._docTargets,
+    FileFormat.csv,
+    FileFormat.xlsx,
+    FileFormat.zip,
+  ],
+  FileFormat.yaml: [
+    FileFormat.json,
+    FileFormat.toml,
+    FileFormat.xml,
+    ..._docTargets,
+    FileFormat.csv,
+    FileFormat.xlsx,
+    FileFormat.zip,
+  ],
+  FileFormat.toml: [
+    FileFormat.json,
+    FileFormat.yaml,
+    FileFormat.xml,
+    ..._docTargets,
+    FileFormat.csv,
+    FileFormat.xlsx,
+    FileFormat.zip,
+  ],
+  FileFormat.xml: [
+    FileFormat.json,
+    FileFormat.yaml,
+    FileFormat.toml,
+    ..._docTargets,
+    FileFormat.csv,
+    FileFormat.xlsx,
+    FileFormat.zip,
+  ],
+  FileFormat.geojson: [
+    FileFormat.kml,
+    FileFormat.gpx,
+    FileFormat.csv,
+    FileFormat.xlsx,
+    FileFormat.json,
+  ],
+  FileFormat.kml: [
+    FileFormat.geojson,
+    FileFormat.gpx,
+    FileFormat.csv,
+    FileFormat.xlsx,
+    FileFormat.json,
+  ],
+  FileFormat.gpx: [
+    FileFormat.geojson,
+    FileFormat.kml,
+    FileFormat.csv,
+    FileFormat.xlsx,
+    FileFormat.json,
+  ],
+  FileFormat.stl: [FileFormat.obj, FileFormat.glb],
+  FileFormat.obj: [FileFormat.stl, FileFormat.glb],
+  FileFormat.glb: [FileFormat.stl, FileFormat.obj],
+  FileFormat.zip: [],
 };

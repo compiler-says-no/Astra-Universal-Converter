@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'archive/zip_tools.dart';
+import 'data/data_codec.dart';
 import 'internal/csv.dart';
 import 'internal/text_codec.dart';
 import 'docx/docx_reader.dart';
@@ -8,9 +10,11 @@ import 'docx/docx_writer.dart';
 import 'epub/epub_reader.dart';
 import 'epub/epub_writer.dart';
 import 'formats.dart';
+import 'geo/geo_converter.dart';
 import 'html/html_reader.dart';
 import 'image/image_converter.dart';
 import 'markdown/markdown_reader.dart';
+import 'mesh/mesh_converter.dart';
 import 'models.dart';
 import 'pdf/image_to_pdf.dart';
 import 'pdf/pdf_layout_reader.dart';
@@ -32,6 +36,8 @@ class ConversionOptions {
     this.includeAllSheets = true,
     this.imageQuality = 88,
     this.imageMaxDimension = 0,
+    this.imageGrayscale = false,
+    this.imageCrop,
   });
 
   final PdfPageSize pdfPageSize;
@@ -47,6 +53,12 @@ class ConversionOptions {
 
   /// 图片长边上限（像素）；0 表示保持原尺寸。
   final int imageMaxDimension;
+
+  /// 图片转灰度。
+  final bool imageGrayscale;
+
+  /// 图片裁剪区域；null 表示保留整张图。
+  final ImageCrop? imageCrop;
 }
 
 class ConversionResult {
@@ -101,6 +113,81 @@ class Converter {
     final baseName = _baseName(sourceFileName);
     DocModel? document;
     WorkbookModel? workbook;
+    dynamic structuredData;
+
+    if (target == FileFormat.zip) {
+      report('正在打包 ZIP…', 0.5);
+      final output = ZipTools.packSingle(sourceFileName, input);
+      report('完成', 1);
+      return ConversionResult(
+        bytes: output,
+        suggestedFileName: '$baseName.zip',
+      );
+    }
+
+    if (source.isGeo || target.isGeo) {
+      report('正在转换地理数据…', 0.3);
+      try {
+        final List<List<String>> rows;
+        if (source.isGeo) {
+          rows = GeoConverter.parse(input, source);
+        } else if (source == FileFormat.csv || source == FileFormat.xlsx) {
+          rows = GeoConverter.fromRows(_rowsOf(source, input));
+        } else {
+          throw ConversionException(
+            '地理数据目前支持 CSV / XLSX / GeoJSON / KML / GPX 之间的互转。',
+          );
+        }
+        if (target.isGeo || target == FileFormat.json) {
+          final text = GeoConverter.write(rows, target);
+          report('完成', 1);
+          return ConversionResult(
+            bytes: Uint8List.fromList(utf8.encode(text)),
+            suggestedFileName: '$baseName.${target.extension}',
+            warnings: const ['地理格式只保留点要素：线与面按首个坐标近似。'],
+          );
+        }
+        if (target == FileFormat.csv) {
+          report('完成', 1);
+          return ConversionResult(
+            bytes: Uint8List.fromList(utf8.encode('\uFEFF${writeCsv(rows)}')),
+            suggestedFileName: '$baseName.csv',
+            warnings: const ['地理格式只保留点要素：线与面按首个坐标近似。'],
+          );
+        }
+        if (target == FileFormat.xlsx) {
+          final workbook = WorkbookModel([
+            SheetModel(_sanitizeSheetName(baseName), rows),
+          ]);
+          report('完成', 1);
+          return ConversionResult(
+            bytes: XlsxWriter.write(workbook),
+            suggestedFileName: '$baseName.xlsx',
+            warnings: const ['地理格式只保留点要素：线与面按首个坐标近似。'],
+          );
+        }
+        throw ConversionException('${target.label} 暂不支持作为地理数据的输出格式。');
+      } on FormatException catch (error) {
+        throw ConversionException(error.message);
+      }
+    }
+
+    if (source.isMesh || target.isMesh) {
+      report('正在转换 3D 模型…', 0.3);
+      try {
+        final output = MeshConverter.convert(input, source, target);
+        report('完成', 1);
+        return ConversionResult(
+          bytes: output,
+          suggestedFileName: '$baseName.${target.extension}',
+          warnings: const [
+            '3D 转换只保留三角网格顶点；材质、纹理、UV、动画与节点变换不保留。',
+          ],
+        );
+      } on FormatException catch (error) {
+        throw ConversionException(error.message);
+      }
+    }
 
     if (source.isImage || target.isImage) {
       report('正在转换图片…', 0.3);
@@ -168,6 +255,20 @@ class Converter {
         case FileFormat.epub:
           document = EpubReader.read(input);
           warnings.add('EPUB 的图片、封面、脚注与常用排版样式会尽量保留；脚本只检测不执行，受 DRM 保护的文件会被拒绝。');
+        case FileFormat.json ||
+            FileFormat.yaml ||
+            FileFormat.toml ||
+            FileFormat.xml:
+          structuredData = DataCodec.parse(input, source);
+          workbook = DataCodec.toWorkbook(structuredData);
+          document = DataCodec.toDoc(structuredData, baseName);
+          if (target == FileFormat.csv ||
+              target == FileFormat.xlsx ||
+              target == FileFormat.txt ||
+              target == FileFormat.md ||
+              target == FileFormat.html) {
+            warnings.add('结构化数据按表格展开，嵌套对象与数组以 JSON 文本保存在单元格中。');
+          }
         case FileFormat.png ||
             FileFormat.jpg ||
             FileFormat.gif ||
@@ -176,8 +277,15 @@ class Converter {
             FileFormat.avif ||
             FileFormat.srt ||
             FileFormat.vtt ||
-            FileFormat.ass:
-          throw ConversionException('内部错误：图片与字幕应走独立转换流程。');
+            FileFormat.ass ||
+            FileFormat.geojson ||
+            FileFormat.kml ||
+            FileFormat.gpx ||
+            FileFormat.stl ||
+            FileFormat.obj ||
+            FileFormat.glb ||
+            FileFormat.zip:
+          throw ConversionException('内部错误：该格式应走独立转换流程。');
       }
     } on ConversionException {
       rethrow;
@@ -211,6 +319,10 @@ class Converter {
     }
 
     report('正在生成${target.label}…', 0.6);
+
+    if (target.isStructured && !source.isStructured) {
+      warnings.add('已把文档或表格内容整理为结构化数据；排版、图片与样式不会保留。');
+    }
 
     if (workbook != null && source == FileFormat.xlsx) {
       if (target == FileFormat.csv && workbook.sheets.length > 1) {
@@ -279,6 +391,15 @@ class Converter {
           );
         case FileFormat.epub:
           output = EpubWriter.write(document!);
+        case FileFormat.json ||
+            FileFormat.yaml ||
+            FileFormat.toml ||
+            FileFormat.xml:
+          final data = structuredData ??
+              (workbook != null
+                  ? DataCodec.fromWorkbook(workbook)
+                  : DataCodec.fromDoc(document!));
+          output = utf8.encode(DataCodec.serialize(data, target));
         case FileFormat.png ||
             FileFormat.jpg ||
             FileFormat.gif ||
@@ -287,8 +408,15 @@ class Converter {
             FileFormat.avif ||
             FileFormat.srt ||
             FileFormat.vtt ||
-            FileFormat.ass:
-          throw ConversionException('内部错误：图片与字幕应走独立转换流程。');
+            FileFormat.ass ||
+            FileFormat.geojson ||
+            FileFormat.kml ||
+            FileFormat.gpx ||
+            FileFormat.stl ||
+            FileFormat.obj ||
+            FileFormat.glb ||
+            FileFormat.zip:
+          throw ConversionException('内部错误：该格式应走独立转换流程。');
       }
     } on ConversionException {
       rethrow;
@@ -323,8 +451,19 @@ class Converter {
     }
     if (target == FileFormat.pdf) {
       try {
+        final prepared = (options.imageGrayscale ||
+                (options.imageCrop != null && !options.imageCrop!.isFull) ||
+                options.imageMaxDimension > 0)
+            ? ImageConverter.convert(
+                input,
+                FileFormat.png,
+                maxDimension: options.imageMaxDimension,
+                grayscale: options.imageGrayscale,
+                crop: options.imageCrop,
+              )
+            : input;
         final output = await ImageToPdf.convert(
-          [input],
+          [prepared],
           pageSize: options.pdfPageSize,
         );
         return ConversionResult(
@@ -345,6 +484,8 @@ class Converter {
         target,
         quality: options.imageQuality,
         maxDimension: options.imageMaxDimension,
+        grayscale: options.imageGrayscale,
+        crop: options.imageCrop,
       );
       return ConversionResult(
         bytes: output,
@@ -354,6 +495,17 @@ class Converter {
     } on FormatException catch (error) {
       throw ConversionException(error.message);
     }
+  }
+
+  /// 读取 CSV / XLSX 的二维表格，供地理数据转换使用。
+  static List<List<String>> _rowsOf(FileFormat source, Uint8List input) {
+    if (source == FileFormat.csv) {
+      return parseCsv(decodeTextBytes(input).text);
+    }
+    if (source == FileFormat.xlsx) {
+      return XlsxReader.read(input).first.rows;
+    }
+    throw FormatException('${source.label} 无法作为地理数据的表格输入。');
   }
 
   static ConversionResult _convertSubtitle(

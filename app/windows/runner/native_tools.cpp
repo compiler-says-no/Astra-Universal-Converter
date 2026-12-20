@@ -6,6 +6,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Globalization.h>
 #include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Media.Editing.h>
 #include <winrt/Windows.Media.MediaProperties.h>
 #include <winrt/Windows.Media.Ocr.h>
 #include <winrt/Windows.Media.Transcoding.h>
@@ -17,8 +18,10 @@
 #include <cctype>
 #include <cstdint>
 #include <exception>
+#include <fstream>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -34,6 +37,8 @@ using winrt::Windows::Graphics::Imaging::BitmapAlphaMode;
 using winrt::Windows::Graphics::Imaging::BitmapDecoder;
 using winrt::Windows::Graphics::Imaging::BitmapPixelFormat;
 using winrt::Windows::Graphics::Imaging::SoftwareBitmap;
+using winrt::Windows::Media::Editing::MediaClip;
+using winrt::Windows::Media::Editing::MediaComposition;
 using winrt::Windows::Media::MediaProperties::AudioEncodingQuality;
 using winrt::Windows::Media::MediaProperties::MediaEncodingProfile;
 using winrt::Windows::Media::MediaProperties::VideoEncodingQuality;
@@ -153,6 +158,30 @@ void NativeTools::HandleMethodCall(
     ChooseSavePath(args == nullptr ? EncodableMap{} : *args, result.get());
     return;
   }
+  if (call.method_name() == "cursorPosition") {
+    POINT pt;
+    if (GetCursorPos(&pt) && ScreenToClient(owner_, &pt)) {
+      const UINT dpi = GetDpiForWindow(owner_);
+      const double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+      EncodableMap position{
+          {EncodableValue("x"), EncodableValue(static_cast<double>(pt.x) / scale)},
+          {EncodableValue("y"), EncodableValue(static_cast<double>(pt.y) / scale)},
+      };
+      result->Success(EncodableValue(std::move(position)));
+    } else {
+      result->Success(EncodableValue());
+    }
+    return;
+  }
+  if (call.method_name() == "registerGlobalHotkey") {
+    result->Success(EncodableValue(RegisterHotkey()));
+    return;
+  }
+  if (call.method_name() == "unregisterGlobalHotkey") {
+    UnregisterHotkey();
+    result->Success();
+    return;
+  }
   const auto* args = std::get_if<EncodableMap>(call.arguments());
   HandleAsync(call.method_name(), args == nullptr ? EncodableMap{} : *args,
               std::shared_ptr<MethodResult>(std::move(result)));
@@ -174,6 +203,10 @@ winrt::fire_and_forget NativeTools::HandleAsync(
     } else if (method == "convertAudio" || method == "convertVideo" ||
                method == "extractAudio") {
       co_await TranscodeAsync(method, args, output);
+    } else if (method == "renderPdfPage") {
+      co_await RenderPdfPageAsync(args, output);
+    } else if (method == "extractVideoFrames") {
+      co_await ExtractVideoFramesAsync(args, output);
     } else {
       result->NotImplemented();
       co_return;
@@ -306,9 +339,11 @@ IAsyncAction NativeTools::TranscodeAsync(const std::string& method,
       profile.Audio().Bitrate(static_cast<uint32_t>(bitrate));
     } else if (format == "wav" && method == "convertAudio") {
       profile = MediaEncodingProfile::CreateWav(AudioEncodingQuality::High);
+    } else if (format == "flac" && method == "convertAudio") {
+      profile = MediaEncodingProfile::CreateFlac(AudioEncodingQuality::High);
     } else {
       throw winrt::hresult_invalid_argument(
-          L"Windows 当前仅支持输出 M4A（AAC）或 WAV。");
+          L"Windows 当前仅支持输出 M4A（AAC）、WAV 或 FLAC。");
     }
   }
 
@@ -343,6 +378,143 @@ IAsyncAction NativeTools::TranscodeAsync(const std::string& method,
     std::rethrow_exception(failure);
   }
   output = EncodableValue(output_path);
+}
+
+NativeTools::~NativeTools() {
+  UnregisterHotkey();
+}
+
+void NativeTools::NotifyHotkey() {
+  if (!channel_) return;
+  EncodableMap payload{
+      {EncodableValue("shortcut"), EncodableValue("quickConvert")},
+  };
+  channel_->InvokeMethod(
+      "globalHotkey",
+      std::make_unique<EncodableValue>(EncodableValue(std::move(payload))));
+}
+
+bool NativeTools::RegisterHotkey() {
+  UnregisterHotkey();
+  // Ctrl+Shift+O，与 macOS 的 ⌘⇧O 对应。
+  hotkey_registered_ =
+      RegisterHotKey(owner_, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O') !=
+      FALSE;
+  return hotkey_registered_;
+}
+
+void NativeTools::UnregisterHotkey() {
+  if (hotkey_registered_) {
+    UnregisterHotKey(owner_, 1);
+    hotkey_registered_ = false;
+  }
+}
+
+winrt::Windows::Foundation::IAsyncAction NativeTools::RenderPdfPageAsync(
+    const EncodableMap& args,
+    EncodableValue& output) {
+  const auto data_it = args.find(EncodableValue("data"));
+  if (data_it == args.end()) {
+    throw std::invalid_argument("缺少 PDF 数据。");
+  }
+  const auto* bytes = std::get_if<std::vector<uint8_t>>(&data_it->second);
+  if (bytes == nullptr || bytes->empty()) {
+    throw std::invalid_argument("缺少 PDF 数据。");
+  }
+  const int index = GetInt(args, "index", 0);
+  const int width = std::max(GetInt(args, "width", 640), 64);
+
+  wchar_t temp_dir[MAX_PATH];
+  const DWORD length = GetTempPathW(MAX_PATH, temp_dir);
+  if (length == 0 || length >= MAX_PATH) {
+    throw winrt::hresult_error(E_FAIL, L"无法获取临时目录。");
+  }
+  wchar_t temp_file[MAX_PATH];
+  GetTempFileNameW(temp_dir, L"ast", 0, temp_file);
+  const std::wstring temp_path = std::wstring(temp_file) + L".pdf";
+  DeleteFileW(temp_file);
+  {
+    std::ofstream stream(temp_path, std::ios::binary | std::ios::trunc);
+    stream.write(reinterpret_cast<const char*>(bytes->data()),
+                 static_cast<std::streamsize>(bytes->size()));
+  }
+
+  try {
+    const auto file =
+        co_await StorageFile::GetFileFromPathAsync(winrt::hstring(temp_path));
+    const auto document = co_await PdfDocument::LoadFromFileAsync(file);
+    if (index < 0 || static_cast<uint32_t>(index) >= document.PageCount()) {
+      throw winrt::hresult_invalid_argument(L"无法读取该 PDF 页面。");
+    }
+    const auto page = document.GetPage(static_cast<uint32_t>(index));
+    PdfPageRenderOptions options;
+    options.DestinationWidth(static_cast<uint32_t>(width));
+    InMemoryRandomAccessStream stream;
+    co_await page.RenderToStreamAsync(stream, options);
+    stream.Seek(0);
+    const uint64_t size = stream.Size();
+    winrt::Windows::Storage::Streams::DataReader reader(
+        stream.GetInputStreamAt(0));
+    co_await reader.LoadAsync(static_cast<uint32_t>(size));
+    std::vector<uint8_t> png(static_cast<size_t>(size));
+    winrt::array_view<uint8_t> view(png);
+        reader.ReadBytes(view);
+    output = EncodableValue(std::move(png));
+  } catch (...) {
+    DeleteFileW(temp_path.c_str());
+    throw;
+  }
+  DeleteFileW(temp_path.c_str());
+}
+
+winrt::Windows::Foundation::IAsyncAction NativeTools::ExtractVideoFramesAsync(
+    const EncodableMap& args,
+    EncodableValue& output) {
+  const std::string input = GetString(args, "input");
+  const int fps_int = GetInt(args, "fps", 12);
+  const double fps = std::max(static_cast<double>(fps_int > 0 ? fps_int : 12), 0.1);
+  const int max_width = std::max(GetInt(args, "maxWidth", 480), 64);
+  const int max_frames = std::max(GetInt(args, "maxFrames", 120), 1);
+
+  const auto file = co_await StorageFile::GetFileFromPathAsync(
+      winrt::to_hstring(input));
+  const auto clip = co_await MediaClip::CreateFromFileAsync(file);
+  MediaComposition composition;
+  composition.Clips().Append(clip);
+  const int64_t duration_ticks = composition.Duration().count();
+  if (duration_ticks <= 0) {
+    throw winrt::hresult_invalid_argument(L"无法读取视频时长，文件可能已损坏。");
+  }
+  const double duration_seconds = duration_ticks / 10000000.0;
+  const double step = 1.0 / fps;
+
+  EncodableList frames;
+  double time_seconds = 0.0;
+  while (time_seconds < duration_seconds &&
+         static_cast<int>(frames.size()) < max_frames) {
+    const int64_t ticks = static_cast<int64_t>(time_seconds * 10000000.0);
+    const auto stream = co_await composition.GetThumbnailAsync(
+        winrt::Windows::Foundation::TimeSpan{ticks}, max_width,
+        max_width, winrt::Windows::Media::Editing::VideoFramePrecision::NearestFrame);
+    if (stream) {
+      stream.Seek(0);
+      const uint64_t size = stream.Size();
+      if (size > 0) {
+        winrt::Windows::Storage::Streams::DataReader reader(
+            stream.GetInputStreamAt(0));
+        co_await reader.LoadAsync(static_cast<uint32_t>(size));
+        std::vector<uint8_t> png(static_cast<size_t>(size));
+        winrt::array_view<uint8_t> view(png);
+        reader.ReadBytes(view);
+        frames.emplace_back(EncodableValue(std::move(png)));
+      }
+    }
+    time_seconds += step;
+  }
+  if (frames.empty()) {
+    throw winrt::hresult_invalid_argument(L"未能从视频中提取任何画面帧。");
+  }
+  output = EncodableValue(std::move(frames));
 }
 
 void NativeTools::ChooseSavePath(const EncodableMap& args, MethodResult* result) {

@@ -41,8 +41,13 @@ class ConversionCancelled implements Exception {
 class ConversionJob {
   ConversionJob._(this._isolate, this._port, this._completer);
 
-  final Isolate _isolate;
-  final ReceivePort _port;
+  ConversionJob.completed(ConversionResult result)
+      : _isolate = null,
+        _port = null,
+        _completer = Completer<ConversionResult>()..complete(result);
+
+  final Isolate? _isolate;
+  final ReceivePort? _port;
   final Completer<ConversionResult> _completer;
   var _cancelled = false;
 
@@ -53,8 +58,8 @@ class ConversionJob {
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
-    _isolate.kill(priority: Isolate.immediate);
-    _port.close();
+    _isolate?.kill(priority: Isolate.immediate);
+    _port?.close();
     if (!_completer.isCompleted) {
       _completer.completeError(const ConversionCancelled());
     }
@@ -94,6 +99,18 @@ class ConversionService {
     'heic',
     'heif',
     'avif',
+    'json',
+    'yaml',
+    'yml',
+    'toml',
+    'xml',
+    'geojson',
+    'kml',
+    'gpx',
+    'stl',
+    'obj',
+    'glb',
+    'zip',
   ];
 
   static Uint8List? _regularFont;
@@ -191,6 +208,8 @@ class ConversionService {
     PdfPageSize pdfPageSize = PdfPageSize.a4,
     int imageQuality = 88,
     int imageMaxDimension = 0,
+    bool imageGrayscale = false,
+    ImageCrop? imageCrop,
   }) async {
     final job = await startConvert(
       file: file,
@@ -198,6 +217,8 @@ class ConversionService {
       pdfPageSize: pdfPageSize,
       imageQuality: imageQuality,
       imageMaxDimension: imageMaxDimension,
+      imageGrayscale: imageGrayscale,
+      imageCrop: imageCrop,
     );
     return job.done;
   }
@@ -209,6 +230,8 @@ class ConversionService {
     PdfPageSize pdfPageSize = PdfPageSize.a4,
     int imageQuality = 88,
     int imageMaxDimension = 0,
+    bool imageGrayscale = false,
+    ImageCrop? imageCrop,
     void Function(String stage, double fraction)? onProgress,
   }) async {
     var source = file;
@@ -221,6 +244,19 @@ class ConversionService {
         format: FileFormat.png,
         path: file.path,
       );
+    }
+
+    // PDF → 图片需要系统渲染器（PDFKit / PdfRenderer / Windows.Data.Pdf）。
+    if (source.format == FileFormat.pdf &&
+        (target == FileFormat.png || target == FileFormat.jpg)) {
+      final result = await _pdfToImages(
+        source,
+        target,
+        quality: imageQuality,
+        width: imageMaxDimension > 0 ? imageMaxDimension : 1600,
+        onProgress: onProgress,
+      );
+      return ConversionJob.completed(result);
     }
 
     Uint8List? fontBytes;
@@ -243,6 +279,8 @@ class ConversionService {
       'pageSize': pdfPageSize.name,
       'quality': imageQuality,
       'maxDimension': imageMaxDimension,
+      'grayscale': imageGrayscale,
+      'crop': imageCrop?.toJson(),
     });
 
     port.listen((message) {
@@ -283,6 +321,7 @@ class ConversionService {
   static void _runConvert(Map<String, Object?> message) async {
     final send = message['send'] as SendPort;
     try {
+      final cropJson = message['crop'];
       final result = await Converter.convert(
         input: message['input'] as Uint8List,
         source: FileFormat.values.byName(message['source'] as String),
@@ -294,6 +333,8 @@ class ConversionService {
           pdfPageSize: PdfPageSize.values.byName(message['pageSize'] as String),
           imageQuality: message['quality'] as int,
           imageMaxDimension: message['maxDimension'] as int,
+          imageGrayscale: message['grayscale'] as bool? ?? false,
+          imageCrop: cropJson == null ? null : ImageCrop.fromJson(cropJson),
         ),
         onProgress: (stage, fraction) => send.send({
           'type': 'progress',
@@ -312,6 +353,74 @@ class ConversionService {
     } catch (error) {
       send.send({'type': 'error', 'message': '$error'});
     }
+  }
+
+  /// 把 PDF 逐页渲染为 PNG / JPG；多页结果打包为 ZIP。
+  static Future<ConversionResult> pdfToImages(
+    PickedFile file, {
+    FileFormat target = FileFormat.png,
+    int width = 1600,
+    int quality = 90,
+    void Function(String stage, double fraction)? onProgress,
+  }) {
+    return _pdfToImages(
+      file,
+      target,
+      quality: quality,
+      width: width,
+      onProgress: onProgress,
+    );
+  }
+
+  static Future<ConversionResult> _pdfToImages(
+    PickedFile file,
+    FileFormat target, {
+    required int quality,
+    required int width,
+    void Function(String stage, double fraction)? onProgress,
+  }) async {
+    final int count;
+    try {
+      count = PdfTools.pageCount(file.bytes);
+    } on PdfToolException catch (error) {
+      throw ConversionException(error.message);
+    }
+    if (count <= 0) {
+      throw ConversionException('这个 PDF 没有可渲染的页面。');
+    }
+    final stem = p.basenameWithoutExtension(file.name);
+    final images = <Uint8List>[];
+    for (var index = 0; index < count; index++) {
+      onProgress?.call('正在渲染第 ${index + 1}/$count 页…', (index + 1) / (count + 1));
+      final png = await renderPdfPage(file.bytes, index: index, width: width);
+      images.add(
+        target == FileFormat.jpg
+            ? ImageConverter.convert(png, FileFormat.jpg, quality: quality)
+            : png,
+      );
+    }
+    onProgress?.call('正在生成结果…', 0.95);
+    if (images.length == 1) {
+      return ConversionResult(
+        bytes: images.first,
+        suggestedFileName: '$stem.${target.extension}',
+        warnings: const ['PDF 页面已按系统渲染器栅格化，文字不可再选中。'],
+      );
+    }
+    final zip = ZipTools.pack([
+      for (var index = 0; index < images.length; index++)
+        (
+          name: '$stem-第${index + 1}页.${target.extension}',
+          bytes: images[index],
+        ),
+    ]);
+    return ConversionResult(
+      bytes: zip,
+      suggestedFileName: '$stem-图片.zip',
+      warnings: [
+        'PDF 共 $count 页，已逐页导出为图片并打包成 ZIP；图片已栅格化，文字不可再选中。',
+      ],
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -347,16 +456,24 @@ class ConversionService {
       _invokePdf('decryptPdf', {'data': bytes, 'password': password});
 
   /// 渲染 PDF 指定页为 PNG，[width] 为像素宽度。
+  /// 支持 macOS / iOS / Android / Windows 的系统 PDF 渲染器。
   static Future<Uint8List> renderPdfPage(
     Uint8List bytes, {
     required int index,
     int width = 640,
-  }) =>
-      _invokePdf('renderPdfPage', {
-        'data': bytes,
-        'index': index,
-        'width': width,
-      });
+  }) {
+    if (!Platform.isMacOS &&
+        !Platform.isIOS &&
+        !Platform.isAndroid &&
+        !Platform.isWindows) {
+      throw ConversionException('PDF 页面渲染当前不支持当前平台。');
+    }
+    return _invokeBytes(
+      'renderPdfPage',
+      {'data': bytes, 'index': index, 'width': width},
+      '系统未能渲染该 PDF 页面。',
+    );
+  }
 
   /// A3 试卷转 A4：macOS 先用 PDFKit 字符边界寻找不切字的中缝，
   /// 其他平台或分析失败时回退到纯 Dart 几何拆分。
@@ -436,12 +553,23 @@ class ConversionService {
     return bytes;
   }
 
-  /// 桌面端弹出保存对话框；移动端保存到应用文档目录。
+  /// 桌面端默认保存到源文件旁；[saveAs] 为 true 时弹出保存对话框。
+  /// 移动端保存到应用文档目录。
   static Future<String?> saveResult({
     required Uint8List bytes,
     required String fileName,
+    String? sourcePath,
+    bool saveAs = false,
   }) async {
     if (isDesktop) {
+      if (!saveAs && sourcePath != null && sourcePath.isNotEmpty) {
+        final folder = p.dirname(sourcePath);
+        if (Directory(folder).existsSync()) {
+          final path = _uniquePath(folder, fileName);
+          await File(path).writeAsBytes(bytes, flush: true);
+          return path;
+        }
+      }
       final uri = await FilePicker.saveFile(
         dialogTitle: '保存转换结果',
         fileName: fileName,
@@ -458,11 +586,32 @@ class ConversionService {
     return path;
   }
 
-  /// 批量保存：桌面端选择一个目录，移动端写入应用文档目录。
+  /// 批量保存：桌面端默认各自保存到源文件旁；任一文件缺少源路径时改为选择目录。
+  /// 移动端写入应用文档目录。
   static Future<({String folder, List<String> paths})?> saveBatch(
-    List<({String fileName, Uint8List bytes})> files,
-  ) async {
+    List<({String fileName, Uint8List bytes, String? sourcePath})> files, {
+    bool saveAs = false,
+  }) async {
     if (files.isEmpty) return null;
+    final paths = <String>[];
+    if (isDesktop &&
+        !saveAs &&
+        files.every(
+          (file) =>
+              file.sourcePath != null &&
+              file.sourcePath!.isNotEmpty &&
+              Directory(p.dirname(file.sourcePath!)).existsSync(),
+        )) {
+      String? folder;
+      for (final file in files) {
+        final dir = p.dirname(file.sourcePath!);
+        folder ??= dir;
+        final path = _uniquePath(dir, file.fileName);
+        await File(path).writeAsBytes(file.bytes, flush: true);
+        paths.add(path);
+      }
+      return (folder: folder!, paths: paths);
+    }
     String folderPath;
     if (isDesktop) {
       final picked = await FilePicker.pickDirectory(
@@ -473,13 +622,122 @@ class ConversionService {
     } else {
       folderPath = (await _documentsFolder()).path;
     }
-    final paths = <String>[];
     for (final file in files) {
       final path = _uniquePath(folderPath, file.fileName);
       await File(path).writeAsBytes(file.bytes, flush: true);
       paths.add(path);
     }
     return (folder: folderPath, paths: paths);
+  }
+
+  /// 选择文件夹（监控文件夹、ZIP 解压使用）。
+  static Future<String?> pickFolder({String title = '选择文件夹'}) async {
+    final picked = await FilePicker.pickDirectory(dialogTitle: title);
+    if (picked == null || !picked.isScheme('file')) return null;
+    return picked.toFilePath();
+  }
+
+  /// 移动端应用文档目录下的默认文件夹。
+  static Future<String> documentsFolderPath() async =>
+      (await _documentsFolder()).path;
+
+  /// 用其他应用打开（移动端与桌面端均走系统分享/应用选择面板）。
+  static Future<void> openWithOtherApp(String path) async {
+    try {
+      await shareFile(path);
+    } catch (_) {
+      await openFile(path);
+    }
+  }
+
+  /// 桌面端鼠标位置（相对应用窗口的逻辑坐标），用于把快捷转换菜单定位到光标处。
+  static Future<Offset?> cursorPosition() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return null;
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>('cursorPosition');
+      final x = (result?['x'] as num?)?.toDouble();
+      final y = (result?['y'] as num?)?.toDouble();
+      if (x == null || y == null) return null;
+      return Offset(x, y);
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// 读取系统“用 Astra 打开/分享”传入的文件路径（移动端）。
+  static Future<List<String>> consumeSharedFiles() async {
+    if (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS) {
+      return const [];
+    }
+    try {
+      final result = await _channel.invokeListMethod<String>('consumeSharedFiles');
+      return result ?? const [];
+    } on PlatformException {
+      return const [];
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  static void Function(List<String> paths)? _sharedFilesCallback;
+  static void Function()? _hotkeyCallback;
+  static bool _nativeHandlerInstalled = false;
+
+  static void _ensureNativeHandler() {
+    if (_nativeHandlerInstalled) return;
+    _nativeHandlerInstalled = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'sharedFiles') {
+        final args = call.arguments;
+        if (args is List) {
+          _sharedFilesCallback?.call(args.whereType<String>().toList());
+        }
+        return null;
+      }
+      if (call.method == 'globalHotkey') {
+        _hotkeyCallback?.call();
+        return true;
+      }
+      return null;
+    });
+  }
+
+  /// 注册系统分享/打开回调（Android / iOS）。
+  static void registerSharedFilesHandler(void Function(List<String> paths) onFiles) {
+    _ensureNativeHandler();
+    _sharedFilesCallback = onFiles;
+  }
+
+  /// 注册全局快捷键回调（macOS / Windows）。
+  static void registerHotkeyHandler(void Function() onHotkey) {
+    _ensureNativeHandler();
+    _hotkeyCallback = onHotkey;
+  }
+
+  /// 注册全局快捷键（macOS: ⌘⇧O，Windows: Ctrl+Shift+O）。
+  static Future<bool> registerGlobalHotkey() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('registerGlobalHotkey', {
+        'shortcut': 'quickConvert',
+      });
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<void> unregisterGlobalHotkey() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return;
+    try {
+      await _channel.invokeMethod<void>('unregisterGlobalHotkey');
+    } catch (_) {
+      // 忽略。
+    }
   }
 
   static Future<Directory> _documentsFolder() async {
@@ -574,6 +832,27 @@ class ConversionService {
         return 'image/heic';
       case '.avif':
         return 'image/avif';
+      case '.json':
+      case '.geojson':
+        return 'application/json';
+      case '.yaml':
+      case '.yml':
+        return 'application/yaml';
+      case '.toml':
+        return 'application/toml';
+      case '.xml':
+      case '.kml':
+        return 'application/xml';
+      case '.gpx':
+        return 'application/gpx+xml';
+      case '.stl':
+        return 'model/stl';
+      case '.obj':
+        return 'model/obj';
+      case '.glb':
+        return 'model/gltf-binary';
+      case '.zip':
+        return 'application/zip';
       default:
         return 'text/plain';
     }

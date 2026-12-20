@@ -6,11 +6,15 @@ import Vision
 
 /// iOS 本地音视频与 OCR：AVFoundation、Vision、PDFKit，均不联网。
 final class NativeTools {
+  private static var channel: FlutterMethodChannel?
+  private static var pendingShared: [String] = []
+
   static func register(with messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(
       name: "universal_converter/native",
       binaryMessenger: messenger
     )
+    Self.channel = channel
     channel.setMethodCallHandler { call, result in
       let args = call.arguments as? [String: Any] ?? [:]
       switch call.method {
@@ -24,9 +28,41 @@ final class NativeTools {
         convertVideo(args, result: result)
       case "extractAudio":
         extractAudio(args, result: result)
+      case "renderPdfPage":
+        renderPdfPage(args, result: result)
+      case "extractVideoFrames":
+        extractVideoFrames(args, result: result)
+      case "consumeSharedFiles":
+        let files = pendingShared
+        pendingShared = []
+        result(files)
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+  }
+
+  /// AppDelegate 收到“用 Astra 打开”的文件后调用。
+  static func handleIncomingFile(_ url: URL) {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("astra-inbox", isDirectory: true)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let target = folder.appendingPathComponent(url.lastPathComponent)
+    do {
+      if FileManager.default.fileExists(atPath: target.path) {
+        try FileManager.default.removeItem(at: target)
+      }
+      try FileManager.default.copyItem(at: url, to: target)
+      let path = target.path
+      if let channel = channel {
+        DispatchQueue.main.async {
+          channel.invokeMethod("sharedFiles", arguments: [path])
+        }
+      } else {
+        pendingShared.append(path)
+      }
+    } catch {
+      // 无法复制时忽略本次打开请求。
     }
   }
 
@@ -143,6 +179,77 @@ final class NativeTools {
       return left.boundingBox.minX < right.boundingBox.minX
     }
     return ordered.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+  }
+
+  // MARK: - PDF 渲染
+
+  private static func renderPdfPage(_ args: [String: Any], result: @escaping FlutterResult) {
+    guard let data = (args["data"] as? FlutterStandardTypedData)?.data else {
+      result(FlutterError(code: "bad_args", message: "缺少 PDF 数据。", details: nil))
+      return
+    }
+    let index = args["index"] as? Int ?? 0
+    let width = max(args["width"] as? Int ?? 640, 64)
+    DispatchQueue.global(qos: .userInitiated).async {
+      guard let document = PDFDocument(data: data), let page = document.page(at: index) else {
+        result(FlutterError(code: "pdf_failed", message: "无法读取该 PDF 页面。", details: nil))
+        return
+      }
+      let bounds = page.bounds(for: .mediaBox)
+      let scale = CGFloat(width) / max(bounds.width, 1)
+      let size = CGSize(width: CGFloat(width), height: max(bounds.height * scale, 16))
+      let image = page.thumbnail(of: size, for: .mediaBox)
+      guard let png = image.pngData() else {
+        result(FlutterError(code: "pdf_failed", message: "页面渲染失败。", details: nil))
+        return
+      }
+      result(FlutterStandardTypedData(bytes: png))
+    }
+  }
+
+  // MARK: - 视频抽帧（GIF / WebP / 帧序列）
+
+  private static func extractVideoFrames(_ args: [String: Any], result: @escaping FlutterResult) {
+    let fps = max(args["fps"] as? Double ?? 12, 0.1)
+    let maxWidth = max(args["maxWidth"] as? Int ?? 480, 64)
+    let maxFrames = max(args["maxFrames"] as? Int ?? 120, 1)
+    DispatchQueue.global(qos: .userInitiated).async {
+      do {
+        let input = try requiredPath(args, key: "input")
+        let asset = AVURLAsset(url: URL(fileURLWithPath: input))
+        let duration = CMTimeGetSeconds(asset.duration)
+        guard duration.isFinite && duration > 0 else {
+          throw NativeError("无法读取视频时长，文件可能已损坏。")
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: CGFloat(maxWidth), height: CGFloat(maxWidth))
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+        var times: [NSValue] = []
+        let step = 1.0 / fps
+        var t = 0.0
+        while t < duration && times.count < maxFrames {
+          times.append(NSValue(time: CMTime(seconds: t, preferredTimescale: 600)))
+          t += step
+        }
+        var frames: [FlutterStandardTypedData] = []
+        for value in times {
+          var actual = CMTime.zero
+          guard let cgImage = try? generator.copyCGImage(at: value.timeValue, actualTime: &actual),
+                let png = UIImage(cgImage: cgImage).pngData() else {
+            continue
+          }
+          frames.append(FlutterStandardTypedData(bytes: png))
+        }
+        guard !frames.isEmpty else {
+          throw NativeError("未能从视频中提取任何画面帧。")
+        }
+        result(frames)
+      } catch {
+        result(FlutterError(code: "video_failed", message: error.localizedDescription, details: nil))
+      }
+    }
   }
 
   // MARK: - 音视频

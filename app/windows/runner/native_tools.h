@@ -14,7 +14,10 @@
 class NativeTools : public std::enable_shared_from_this<NativeTools> {
  public:
   NativeTools(flutter::BinaryMessenger* messenger, HWND owner);
-  ~NativeTools() = default;
+  ~NativeTools();
+
+  /// WM_HOTKEY 触发时通知 Dart 侧打开快捷转换。
+  void NotifyHotkey();
 
  private:
   using EncodableMap = flutter::EncodableMap;
@@ -39,10 +42,19 @@ class NativeTools : public std::enable_shared_from_this<NativeTools> {
       const std::string& method,
       const EncodableMap& args,
       EncodableValue& output);
+  winrt::Windows::Foundation::IAsyncAction RenderPdfPageAsync(
+      const EncodableMap& args,
+      EncodableValue& output);
+  winrt::Windows::Foundation::IAsyncAction ExtractVideoFramesAsync(
+      const EncodableMap& args,
+      EncodableValue& output);
   void ChooseSavePath(const EncodableMap& args, MethodResult* result);
+  bool RegisterHotkey();
+  void UnregisterHotkey();
 
   std::unique_ptr<flutter::MethodChannel<EncodableValue>> channel_;
   HWND owner_;
+  bool hotkey_registered_ = false;
 };
 
 #endif  // RUNNER_NATIVE_TOOLS_H_

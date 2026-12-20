@@ -1,4 +1,5 @@
 import AVFoundation
+import Carbon
 import Cocoa
 import FlutterMacOS
 import ImageIO
@@ -8,12 +9,29 @@ import Vision
 /// 本地音视频 / OCR 能力，全部调用系统框架，不联网、不引入第三方依赖。
 final class NativeTools {
   private static let channelName = "universal_converter/native"
+  private static var channel: FlutterMethodChannel?
+  private static var hotKeyRef: EventHotKeyRef?
+  private static var hotKeyHandler: EventHandlerRef?
+  private static var pendingShared: [String] = []
+
+  /// Finder「打开方式」/ 右键服务 / 拖到 Dock 图标传入的文件。
+  static func handleIncomingFiles(_ paths: [String]) {
+    guard !paths.isEmpty else { return }
+    if let channel = channel {
+      DispatchQueue.main.async {
+        channel.invokeMethod("sharedFiles", arguments: paths)
+      }
+    } else {
+      pendingShared.append(contentsOf: paths)
+    }
+  }
 
   static func register(with controller: FlutterViewController) {
     let channel = FlutterMethodChannel(
       name: channelName,
       binaryMessenger: controller.engine.binaryMessenger
     )
+    Self.channel = channel
     channel.setMethodCallHandler { call, result in
       let args = call.arguments as? [String: Any] ?? [:]
       switch call.method {
@@ -27,6 +45,19 @@ final class NativeTools {
         convertVideo(args, result: result)
       case "extractAudio":
         extractAudio(args, result: result)
+      case "extractVideoFrames":
+        extractVideoFrames(args, result: result)
+      case "cursorPosition":
+        cursorPosition(result: result)
+      case "consumeSharedFiles":
+        let files = pendingShared
+        pendingShared = []
+        result(files)
+      case "registerGlobalHotkey":
+        registerGlobalHotkey(result: result)
+      case "unregisterGlobalHotkey":
+        unregisterGlobalHotkeyInternal()
+        result(true)
       case "chooseSavePath":
         chooseSavePath(args, result: result)
       case "decodeImage":
@@ -533,6 +564,8 @@ final class NativeTools {
       arguments = ["-f", "AIFF", "-d", "BEI16"]
     case "caf":
       arguments = ["-f", "caff", "-d", "LEI16"]
+    case "flac":
+      arguments = ["-f", "flac", "-d", "flac"]
     default:
       result(FlutterError(code: "bad_format", message: "不支持的音频目标格式：\(format)", details: nil))
       return
@@ -673,6 +706,132 @@ final class NativeTools {
     default:
       let message = session.error?.localizedDescription ?? "未知错误"
       throw NativeError("音视频导出失败：\(message)")
+    }
+  }
+
+  // MARK: - 视频抽帧（GIF / WebP / 帧序列）
+
+  private static func extractVideoFrames(_ args: [String: Any], result: @escaping FlutterResult) {
+    guard let input = args["input"] as? String else {
+      result(FlutterError(code: "bad_args", message: "缺少输入视频路径。", details: nil))
+      return
+    }
+    guard FileManager.default.fileExists(atPath: input) else {
+      result(FlutterError(code: "missing_file", message: "视频文件不存在。", details: nil))
+      return
+    }
+    let fps = max(args["fps"] as? Double ?? 12, 0.1)
+    let maxWidth = max(args["maxWidth"] as? Int ?? 480, 64)
+    let maxFrames = max(args["maxFrames"] as? Int ?? 120, 1)
+
+    DispatchQueue.global(qos: .userInitiated).async {
+      let asset = AVURLAsset(url: URL(fileURLWithPath: input))
+      let duration = CMTimeGetSeconds(asset.duration)
+      guard duration.isFinite && duration > 0 else {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "video_failed", message: "无法读取视频时长，文件可能已损坏。", details: nil))
+        }
+        return
+      }
+      let generator = AVAssetImageGenerator(asset: asset)
+      generator.appliesPreferredTrackTransform = true
+      generator.maximumSize = CGSize(width: CGFloat(maxWidth), height: CGFloat(maxWidth))
+      generator.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
+      generator.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+
+      var times: [NSValue] = []
+      let step = 1.0 / fps
+      var t = 0.0
+      while t < duration && times.count < maxFrames {
+        times.append(NSValue(time: CMTime(seconds: t, preferredTimescale: 600)))
+        t += step
+      }
+      var frames: [FlutterStandardTypedData] = []
+      for value in times {
+        var actual = CMTime.zero
+        guard let cgImage = try? generator.copyCGImage(at: value.timeValue, actualTime: &actual) else {
+          continue
+        }
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        if let png = bitmap.representation(using: .png, properties: [:]) {
+          frames.append(FlutterStandardTypedData(bytes: png))
+        }
+      }
+      if frames.isEmpty {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "video_failed", message: "未能从视频中提取任何画面帧。", details: nil))
+        }
+        return
+      }
+      DispatchQueue.main.async { result(frames) }
+    }
+  }
+
+  // MARK: - 鼠标位置（用于快捷转换菜单定位到光标）
+
+  private static func cursorPosition(result: @escaping FlutterResult) {
+    let screenPoint = NSEvent.mouseLocation
+    guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+          let contentView = window.contentView else {
+      result(nil)
+      return
+    }
+    let windowPoint = window.convertPoint(fromScreen: screenPoint)
+    let viewPoint = contentView.convert(windowPoint, from: nil)
+    let y = contentView.isFlipped ? viewPoint.y : contentView.bounds.height - viewPoint.y
+    result(["x": viewPoint.x, "y": y])
+  }
+
+  // MARK: - 全局快捷键（⌘⇧O）
+
+  private static func registerGlobalHotkey(result: @escaping FlutterResult) {
+    unregisterGlobalHotkeyInternal()
+    var eventType = EventTypeSpec(
+      eventClass: OSType(kEventClassKeyboard),
+      eventKind: UInt32(kEventHotKeyPressed)
+    )
+    let handlerStatus = InstallEventHandler(
+      GetApplicationEventTarget(),
+      { _, _, _ -> OSStatus in
+        DispatchQueue.main.async {
+          NativeTools.channel?.invokeMethod("globalHotkey", arguments: ["shortcut": "quickConvert"])
+        }
+        return noErr
+      },
+      1,
+      &eventType,
+      nil,
+      &hotKeyHandler
+    )
+    guard handlerStatus == noErr else {
+      result(false)
+      return
+    }
+    let hotKeyID = EventHotKeyID(signature: OSType(0x41535452), id: 1)
+    let status = RegisterEventHotKey(
+      UInt32(kVK_ANSI_O),
+      UInt32(cmdKey | shiftKey),
+      hotKeyID,
+      GetApplicationEventTarget(),
+      0,
+      &hotKeyRef
+    )
+    if status != noErr {
+      unregisterGlobalHotkeyInternal()
+      result(false)
+    } else {
+      result(true)
+    }
+  }
+
+  private static func unregisterGlobalHotkeyInternal() {
+    if let ref = hotKeyRef {
+      UnregisterEventHotKey(ref)
+      hotKeyRef = nil
+    }
+    if let handler = hotKeyHandler {
+      RemoveEventHandler(handler)
+      hotKeyHandler = nil
     }
   }
 

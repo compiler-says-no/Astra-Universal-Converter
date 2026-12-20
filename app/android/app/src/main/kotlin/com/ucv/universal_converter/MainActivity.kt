@@ -1,13 +1,16 @@
 package com.ucv.universal_converter
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -29,6 +32,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -38,13 +42,91 @@ import kotlin.math.min
 class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private var channel: MethodChannel? = null
+    private var pendingShared: List<String> = emptyList()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val uris = mutableListOf<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val stream = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+                }
+                if (stream != null) uris.add(stream)
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (stream == null && !text.isNullOrBlank()) {
+                    val file = File(File(cacheDir, "astra-inbox").apply { mkdirs() }, "shared-${System.currentTimeMillis()}.txt")
+                    file.writeText(text)
+                    deliverShared(listOf(file.absolutePath))
+                    return
+                }
+            }
+            Intent.ACTION_VIEW -> intent.data?.let { uris.add(it) }
+            else -> return
+        }
+        if (uris.isEmpty()) return
+        worker.execute {
+            val paths = uris.mapNotNull { copyUriToInbox(it) }
+            if (paths.isNotEmpty()) {
+                mainHandler.post { deliverShared(paths) }
+            }
+        }
+    }
+
+    private fun deliverShared(paths: List<String>) {
+        val current = channel
+        if (current == null) {
+            pendingShared = pendingShared + paths
+        } else {
+            current.invokeMethod("sharedFiles", paths)
+        }
+    }
+
+    private fun copyUriToInbox(uri: Uri): String? {
+        return try {
+            val inbox = File(cacheDir, "astra-inbox").apply { mkdirs() }
+            var name = "shared-${System.currentTimeMillis()}"
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) {
+                        cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                }
+            }
+            val target = File(inbox, name.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+            contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            if (target.length() > 0) target.absolutePath else null
+        } catch (error: Throwable) {
+            null
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(
+        val methodChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "universal_converter/native",
-        ).setMethodCallHandler { call, result ->
+        )
+        channel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
             val args = call.arguments as? Map<String, Any?> ?: emptyMap()
             when (call.method) {
                 "probeMedia" -> runAsync(result) { probeMedia(requiredPath(args, "path")) }
@@ -57,10 +139,92 @@ class MainActivity : FlutterActivity() {
                 "convertAudio" -> convertMedia(args, result, Mode.AUDIO)
                 "convertVideo" -> convertMedia(args, result, Mode.VIDEO)
                 "extractAudio" -> convertMedia(args, result, Mode.EXTRACT)
+                "renderPdfPage" -> runAsync(result) { renderPdfPage(args) }
+                "extractVideoFrames" -> runAsync(result) { extractVideoFrames(args) }
+                "consumeSharedFiles" -> {
+                    val files = pendingShared
+                    pendingShared = emptyList()
+                    result.success(files)
+                }
                 // Android 在 Dart 层直接生成应用文档目录内的保存路径。
                 "chooseSavePath" -> result.notImplemented()
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    private fun renderPdfPage(args: Map<String, Any?>): ByteArray {
+        val data = args["data"] as? ByteArray ?: error("缺少 PDF 数据。")
+        val index = (args["index"] as? Number)?.toInt() ?: 0
+        val width = ((args["width"] as? Number)?.toInt() ?: 640).coerceAtLeast(64)
+        val temp = File(cacheDir, "render-${System.currentTimeMillis()}.pdf")
+        temp.writeBytes(data)
+        try {
+            val descriptor = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+            descriptor.use {
+                val renderer = PdfRenderer(descriptor)
+                renderer.use {
+                    require(index in 0 until renderer.pageCount) { "无法读取该 PDF 页面。" }
+                    renderer.openPage(index).use { page ->
+                        val scale = width.toFloat() / max(page.width, 1)
+                        val height = max(16, (page.height * scale).toInt())
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        try {
+                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                            val stream = ByteArrayOutputStream()
+                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                            return stream.toByteArray()
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun extractVideoFrames(args: Map<String, Any?>): List<ByteArray> {
+        val input = requiredPath(args, "input")
+        val fps = ((args["fps"] as? Number)?.toDouble() ?: 12.0).coerceAtLeast(0.1)
+        val maxWidth = ((args["maxWidth"] as? Number)?.toInt() ?: 480).coerceAtLeast(64)
+        val maxFrames = ((args["maxFrames"] as? Number)?.toInt() ?: 120).coerceAtLeast(1)
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(input)
+            val durationMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION,
+            )?.toLongOrNull() ?: error("无法读取视频时长，文件可能已损坏。")
+            require(durationMs > 0) { "无法读取视频时长，文件可能已损坏。" }
+            val frames = mutableListOf<ByteArray>()
+            val stepMs = (1000.0 / fps).toLong().coerceAtLeast(1L)
+            var timeMs = 0L
+            while (timeMs < durationMs && frames.size < maxFrames) {
+                val raw = retriever.getFrameAtTime(
+                    timeMs * 1000,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                )
+                if (raw != null) {
+                    val scaled = if (raw.width > maxWidth) {
+                        val height = (raw.height * (maxWidth.toFloat() / raw.width)).toInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(raw, maxWidth, height, true)
+                    } else {
+                        raw
+                    }
+                    val stream = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                    if (scaled !== raw) scaled.recycle()
+                    raw.recycle()
+                    frames.add(stream.toByteArray())
+                }
+                timeMs += stepMs
+            }
+            require(frames.isNotEmpty()) { "未能从视频中提取任何画面帧。" }
+            frames
+        } finally {
+            retriever.release()
         }
     }
 
@@ -261,6 +425,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        channel = null
         worker.shutdownNow()
         super.onDestroy()
     }

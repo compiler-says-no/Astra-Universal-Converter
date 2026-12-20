@@ -6,43 +6,111 @@ import 'pages/encoding_page.dart';
 import 'pages/home_page.dart';
 import 'pages/media_page.dart';
 import 'pages/pdf_tools_page.dart';
+import 'services/conversion_service.dart';
 import 'theme.dart';
+import 'widgets/quick_convert_overlay.dart';
 
-class UniversalConverterApp extends StatelessWidget {
+class UniversalConverterApp extends StatefulWidget {
   const UniversalConverterApp({super.key});
+
+  @override
+  State<UniversalConverterApp> createState() => _UniversalConverterAppState();
+}
+
+class _UniversalConverterAppState extends State<UniversalConverterApp>
+    with WidgetsBindingObserver {
+  Brightness _brightness = Brightness.light;
+  final _controller = ConverterController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _brightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    final brightness =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    if (brightness != _brightness && mounted) {
+      setState(() => _brightness = brightness);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Astra Universal Converter',
       debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(),
-      home: const AppShell(),
+      theme: buildAppTheme(Brightness.light),
+      darkTheme: buildAppTheme(Brightness.dark),
+      themeMode: ThemeMode.system,
+      builder: (context, child) {
+        AppColors.apply(Theme.of(context).brightness);
+        return child ?? const SizedBox.shrink();
+      },
+      home: AppShell(key: ValueKey(_brightness), controller: _controller),
     );
   }
 }
 
 class AppShell extends StatefulWidget {
-  const AppShell({super.key});
+  const AppShell({super.key, required this.controller});
+
+  final ConverterController controller;
 
   @override
   State<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends State<AppShell> {
-  final _controller = ConverterController();
+  ConverterController get _controller => widget.controller;
   int _index = 0;
   bool _wide = true;
+  bool _hotkeyRegistered = false;
 
   @override
   void initState() {
     super.initState();
     _controller.loadHistory();
+    _initNativeIntegrations();
+  }
+
+  Future<void> _initNativeIntegrations() async {
+    // 移动端：接收系统“用 Astra 打开/分享”传入的文件。
+    ConversionService.registerSharedFilesHandler((paths) {
+      if (!mounted || paths.isEmpty) return;
+      _controller.acceptPaths(paths);
+      setState(() => _index = 0);
+    });
+    final initial = await ConversionService.consumeSharedFiles();
+    if (initial.isNotEmpty && mounted) {
+      _controller.acceptPaths(initial);
+      setState(() => _index = 0);
+    }
+
+    // 桌面端：注册全局快捷键唤起快捷转换悬浮层。
+    ConversionService.registerHotkeyHandler(() {
+      if (!mounted) return;
+      showQuickConvertOverlay(context);
+    });
+    final ok = await ConversionService.registerGlobalHotkey();
+    if (mounted) setState(() => _hotkeyRegistered = ok);
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    if (_hotkeyRegistered) {
+      ConversionService.unregisterGlobalHotkey();
+    }
     super.dispose();
   }
 
@@ -66,6 +134,7 @@ class _AppShellState extends State<AppShell> {
             _Sidebar(
               index: _index,
               onSelect: (index) => setState(() => _index = index),
+              onQuickConvert: () => showQuickConvertOverlay(context),
             ),
             Expanded(
               child: IndexedStack(index: _index, children: pages),
@@ -77,7 +146,7 @@ class _AppShellState extends State<AppShell> {
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.white,
+        backgroundColor: AppColors.surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         titleSpacing: 20,
@@ -87,21 +156,31 @@ class _AppShellState extends State<AppShell> {
               width: 30,
               height: 30,
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
+                gradient: LinearGradient(
                   colors: [AppColors.primary, Color(0xFF5B8CFF)],
                 ),
                 borderRadius: BorderRadius.circular(9),
               ),
               child: const Icon(Icons.swap_horiz_rounded, color: Colors.white, size: 19),
             ),
-            const SizedBox(width: 10),
-            const Text(
-              'Astra Universal Converter',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Astra Universal Converter',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
             ),
           ],
         ),
-        bottom: const PreferredSize(
+        actions: [
+          IconButton(
+            tooltip: '快捷转换',
+            onPressed: () => showQuickConvertOverlay(context),
+            icon: Icon(Icons.bolt_rounded),
+          ),
+        ],
+        bottom: PreferredSize(
           preferredSize: Size.fromHeight(1),
           child: Divider(height: 1, color: AppColors.border),
         ),
@@ -110,9 +189,9 @@ class _AppShellState extends State<AppShell> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (index) => setState(() => _index = index),
-        backgroundColor: Colors.white,
+        backgroundColor: AppColors.surface,
         indicatorColor: AppColors.primary.withValues(alpha: 0.10),
-        destinations: const [
+        destinations: [
           NavigationDestination(
             icon: Icon(Icons.swap_horiz_rounded),
             selectedIcon: Icon(Icons.swap_horiz_rounded, color: AppColors.primary),
@@ -145,17 +224,22 @@ class _AppShellState extends State<AppShell> {
 }
 
 class _Sidebar extends StatelessWidget {
-  const _Sidebar({required this.index, required this.onSelect});
+  const _Sidebar({
+    required this.index,
+    required this.onSelect,
+    required this.onQuickConvert,
+  });
 
   final int index;
   final ValueChanged<int> onSelect;
+  final VoidCallback onQuickConvert;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       width: 248,
-      decoration: const BoxDecoration(
-        color: Colors.white,
+      decoration: BoxDecoration(
+        color: AppColors.surface,
         border: Border(right: BorderSide(color: AppColors.border)),
       ),
       child: Column(
@@ -169,7 +253,7 @@ class _Sidebar extends StatelessWidget {
                   width: 42,
                   height: 42,
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                       colors: [AppColors.primary, Color(0xFF6E97FF)],
@@ -186,7 +270,7 @@ class _Sidebar extends StatelessWidget {
                   child: const Icon(Icons.swap_horiz_rounded, color: Colors.white, size: 26),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -243,6 +327,15 @@ class _Sidebar extends StatelessWidget {
                   selected: index == 4,
                   onTap: () => onSelect(4),
                 ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: onQuickConvert,
+                    icon: const Icon(Icons.bolt_rounded, size: 18),
+                    label: const Text('快捷转换'),
+                  ),
+                ),
               ],
             ),
           ),
@@ -256,7 +349,7 @@ class _Sidebar extends StatelessWidget {
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: AppColors.border),
               ),
-              child: const Column(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
@@ -278,10 +371,10 @@ class _Sidebar extends StatelessWidget {
               ),
             ),
           ),
-          const Padding(
+          Padding(
             padding: EdgeInsets.fromLTRB(24, 0, 24, 20),
             child: Text(
-              'v1.6.1 · macOS / Windows / Android / iOS',
+              'v1.7.0 · macOS / Windows / Android / iOS',
               style: TextStyle(fontSize: 10.5, color: AppColors.textSecondary),
             ),
           ),

@@ -12,6 +12,7 @@ class HistoryEntry {
     required this.outputPath,
     required this.outputBytes,
     required this.createdAt,
+    this.sourcePath,
   });
 
   final String sourceName;
@@ -21,6 +22,9 @@ class HistoryEntry {
   final int outputBytes;
   final DateTime createdAt;
 
+  /// 源文件路径，用于“再转一次”；旧记录或移动端临时文件可能为空。
+  final String? sourcePath;
+
   Map<String, dynamic> toJson() => {
         'sourceName': sourceName,
         'sourceFormat': sourceFormat.extension,
@@ -28,6 +32,7 @@ class HistoryEntry {
         'outputPath': outputPath,
         'outputBytes': outputBytes,
         'createdAt': createdAt.toIso8601String(),
+        'sourcePath': sourcePath,
       };
 
   static HistoryEntry? fromJson(Map<String, dynamic> json) {
@@ -45,6 +50,7 @@ class HistoryEntry {
       outputPath: path,
       outputBytes: (json['outputBytes'] as num?)?.toInt() ?? 0,
       createdAt: created,
+      sourcePath: json['sourcePath'] as String?,
     );
   }
 }

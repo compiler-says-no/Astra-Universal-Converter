@@ -29,7 +29,8 @@ class CapabilitiesPage extends StatelessWidget {
     'DOCX 转换会保留正文图片与常用字符样式；图表、文本框、批注、页眉页脚与精确分页不保证还原。',
     'PPTX 生成采用 16:9 空白版式，按标题层级分页，正文为文本框、表格为 DrawingML 表格；不保留原文件的图片、图表、动画、母版与精确版面。',
     '图片转换只保留第一帧动图；JPEG 不含透明通道。图片可转为 PDF（一图一页，首页转换与 PDF 工具箱均支持多图合成）。字幕转换只保留时间轴与台词，ASS 样式与特效不保留。',
-    'PDF 工具箱的合并、拆分与旋转只重组页面对象，不重新渲染，清晰度不变；压缩会重新编码页面图片；加密/解密与页面预览使用系统 PDFKit，当前只在 macOS 提供。',
+    '结构化数据（JSON / YAML / TOML / XML）按表格展开，嵌套对象以 JSON 文本保存在单元格；地理格式只保留点要素，线与面按首个坐标近似；3D 转换只保留三角网格顶点，材质、纹理、UV、动画与节点变换不保留。',
+    'PDF 工具箱的合并、拆分、提取页面与旋转只重组页面对象，不重新渲染，清晰度不变；PDF 转图片使用系统渲染器逐页栅格化，文字不可再选中；压缩会重新编码页面图片；加密/解密当前只在 macOS 提供。',
     'PDF 作为输入时按文字位置与字号近似重建段落、标题层级与分页；表格线、图片与精确排版不还原。',
     '音视频与 OCR 在 macOS/iOS 使用 AVFoundation、Vision 与 PDFKit，Windows 使用 MediaTranscoder、Windows OCR 与 PDF API，Android 使用 Media3、PdfRenderer 与随应用打包的 ML Kit 模型；全程离线。',
   ];
@@ -59,8 +60,8 @@ class CapabilitiesPage extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
-                    '文档互转、EPUB、字幕、图片、图片转 PDF、文本编码、PDF 合并/拆分/旋转/压缩/加密/预览、基础 PPTX 生成，以及四平台本地的音视频转码与 OCR。',
+                  Text(
+                    '文档互转、EPUB、字幕、图片（裁剪/灰度/预设）、结构化数据、地理数据、3D 网格、ZIP、文本编码、PDF 合并/拆分/提取/转图片/压缩/加密/预览，以及四平台本地的音视频转码、GIF/WebP/抽帧与 OCR。',
                     style: TextStyle(
                       fontSize: 14,
                       color: AppColors.textSecondary,
@@ -112,7 +113,7 @@ class CapabilitiesPage extends StatelessWidget {
       children: [
         Row(
           children: [
-            const SizedBox(
+            SizedBox(
               width: labelWidth,
               child: Text('输入 \\ 输出', style: _headStyle),
             ),
@@ -179,7 +180,9 @@ class CapabilitiesPage extends StatelessWidget {
         ),
       );
     }
-    final supported = source.canConvertTo(target);
+    final supported = source.canConvertTo(target) ||
+        (source == FileFormat.pdf &&
+            (target == FileFormat.png || target == FileFormat.jpg));
     if (!supported) {
       return const Text(
         '·',
@@ -218,17 +221,17 @@ class CapabilitiesPage extends StatelessWidget {
           for (final row in const [
             (
               'macOS',
-              '音频 → M4A / ALAC / WAV / AIFF / CAF；视频 → MP4 / MOV；Vision 图片与 PDF OCR。',
+              '音频 → M4A / ALAC / WAV / AIFF / CAF / FLAC；视频 → MP4 / MOV / GIF / WebP / PNG 抽帧；Vision 图片与 PDF OCR。',
             ),
             (
               'Windows',
-              '音频 → M4A / WAV；视频 → MP4；Windows OCR 图片与 PDF OCR，语言包由系统提供。',
+              '音频 → M4A / WAV / FLAC；视频 → MP4 / GIF / WebP / PNG 抽帧；Windows OCR 图片与 PDF OCR，语言包由系统提供。',
             ),
             (
               'Android',
-              'Media3 音频 → M4A、视频 → MP4；离线 ML Kit 中文/英文 OCR，PDF 逐页渲染。',
+              'Media3 音频 → M4A、视频 → MP4 / GIF / WebP / PNG 抽帧；离线 ML Kit 中文/英文 OCR，PDF 逐页渲染。',
             ),
-            ('iOS', 'AVFoundation 音频 → M4A、视频 → MP4 / MOV；Vision 图片与 PDF OCR。'),
+            ('iOS', 'AVFoundation 音频 → M4A、视频 → MP4 / MOV / GIF / WebP / PNG 抽帧；Vision 图片与 PDF OCR。'),
             ('提取音轨', '四平台均可从系统支持的视频中导出 M4A（AAC）音轨。'),
           ])
             Padding(
@@ -249,7 +252,7 @@ class CapabilitiesPage extends StatelessWidget {
                   Expanded(
                     child: Text(
                       row.$2,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         height: 1.6,
                         color: AppColors.textSecondary,
@@ -265,7 +268,7 @@ class CapabilitiesPage extends StatelessWidget {
               color: AppColors.background,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: const Text(
+            child: Text(
               '所有处理都在本机完成。源文件能否解码取决于系统编解码器；不支持或导出失败会明确报错，'
               '不会改用在线服务，也不会静默生成空文件。移动端结果保存在应用文档目录，通过系统分享导出。',
               style: TextStyle(
@@ -338,7 +341,7 @@ class CapabilitiesPage extends StatelessWidget {
                   Expanded(
                     child: Text(
                       row.$3,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         height: 1.5,
                         color: AppColors.textSecondary,
@@ -355,9 +358,11 @@ class CapabilitiesPage extends StatelessWidget {
               color: AppColors.background,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: const Text(
-              '文档、PDF、EPUB、字幕、编码与图片转换在四个平台上完全一致，差异只在文件选择与保存的系统交互上。'
-              '音视频与 OCR 已覆盖四平台，但输出格式、可选分辨率和 OCR 语言包按原生后端分别开放。',
+            child: Text(
+              '文档、PDF、EPUB、字幕、编码、图片、结构化数据、地理数据、3D 网格与 ZIP 转换在四个平台上完全一致，差异只在文件选择与保存的系统交互上。'
+              '音视频、GIF/WebP/抽帧与 OCR 已覆盖四平台，但输出格式、可选分辨率和 OCR 语言包按原生后端分别开放。'
+              '桌面端额外提供默认保存到源文件旁、监控文件夹、光标处快捷转换环形菜单与全局快捷键（macOS ⌘⇧O / Windows Ctrl+Shift+O）；'
+              'macOS 支持 Finder「打开方式」与右键服务「用 Astra 转换」，移动端支持系统“分享/用 Astra 打开”。',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.6,
@@ -383,7 +388,7 @@ class CapabilitiesPage extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(top: 2),
                     child: Icon(
                       Icons.remove_circle_outline_rounded,
@@ -395,7 +400,7 @@ class CapabilitiesPage extends StatelessWidget {
                   Expanded(
                     child: Text(
                       item,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         height: 1.6,
                         color: AppColors.textPrimary,
@@ -406,7 +411,7 @@ class CapabilitiesPage extends StatelessWidget {
               ),
             ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             '替代做法：需要高保真 PDF 或保留复杂排版时，请先用原生 Office 应用导出，再用本工具做文本、表格或 Markdown 层面的转换。',
             style: TextStyle(
               fontSize: 12,
@@ -426,7 +431,7 @@ class CapabilitiesPage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
               Icon(Icons.shield_outlined, size: 18, color: AppColors.success),
               SizedBox(width: 8),
@@ -447,7 +452,7 @@ class CapabilitiesPage extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(top: 6),
                     child: SizedBox(
                       width: 4,
@@ -464,7 +469,7 @@ class CapabilitiesPage extends StatelessWidget {
                   Expanded(
                     child: Text(
                       note,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         height: 1.65,
                         color: AppColors.textPrimary,
@@ -480,7 +485,7 @@ class CapabilitiesPage extends StatelessWidget {
   }
 }
 
-const _headStyle = TextStyle(
+final _headStyle = TextStyle(
   fontSize: 11,
   fontWeight: FontWeight.w700,
   color: AppColors.textSecondary,

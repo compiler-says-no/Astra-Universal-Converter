@@ -155,7 +155,7 @@ class _EncodingPageState extends State<EncodingPage> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
+                  Text(
                     '解决乱码：在 UTF-8、UTF-16 与 GBK 之间转换，全程本地完成。',
                     style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
                   ),
@@ -171,7 +171,7 @@ class _EncodingPageState extends State<EncodingPage> {
                             child: DashedRoundedBorder(
                               color: AppColors.border,
                               radius: 12,
-                              child: const SizedBox(
+                              child: SizedBox(
                                 height: 150,
                                 width: double.infinity,
                                 child: Column(
@@ -213,7 +213,7 @@ class _EncodingPageState extends State<EncodingPage> {
                                 onChanged: _busy ? null : _changeSource,
                               ),
                             ),
-                            const Padding(
+                            Padding(
                               padding: EdgeInsets.symmetric(horizontal: 12),
                               child: Icon(Icons.arrow_forward_rounded,
                                   size: 18, color: AppColors.textSecondary),
@@ -256,7 +256,7 @@ class _EncodingPageState extends State<EncodingPage> {
                             _source == _auto
                                 ? '自动识别为：$_detected'
                                 : '当前按 $_source 解码，可在上方切换',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11.5,
                               color: AppColors.textSecondary,
                             ),
@@ -264,7 +264,7 @@ class _EncodingPageState extends State<EncodingPage> {
                           const SizedBox(height: 16),
                           Row(
                             children: [
-                              const Expanded(
+                              Expanded(
                                 child: Text(
                                   'GBK 无法表示的字符会明确报错，不会静默替换成问号。',
                                   style: TextStyle(
@@ -293,7 +293,7 @@ class _EncodingPageState extends State<EncodingPage> {
                     _resultCard(_savedPath!),
                   ],
                   const SizedBox(height: 20),
-                  const Text(
+                  Text(
                     '支持 UTF-8、UTF-8（带 BOM）、UTF-16 LE/BE、GBK。'
                     'Big5 与 Shift-JIS 暂未内置，遇到时会提示改用其他工具。',
                     style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
@@ -317,7 +317,7 @@ class _EncodingPageState extends State<EncodingPage> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.text_snippet_rounded, size: 20, color: AppColors.primary),
+          Icon(Icons.text_snippet_rounded, size: 20, color: AppColors.primary),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -331,7 +331,7 @@ class _EncodingPageState extends State<EncodingPage> {
                 ),
                 Text(
                   formatBytes(_bytes?.length ?? 0),
-                  style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                  style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
                 ),
               ],
             ),
@@ -374,12 +374,12 @@ class _EncodingPageState extends State<EncodingPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.error_outline_rounded, color: AppColors.danger, size: 20),
+          Icon(Icons.error_outline_rounded, color: AppColors.danger, size: 20),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(fontSize: 12.5, height: 1.55, color: AppColors.danger),
+              style: TextStyle(fontSize: 12.5, height: 1.55, color: AppColors.danger),
             ),
           ),
         ],
@@ -393,7 +393,7 @@ class _EncodingPageState extends State<EncodingPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
               Icon(Icons.check_circle_rounded, color: AppColors.success, size: 20),
               SizedBox(width: 8),
@@ -401,7 +401,7 @@ class _EncodingPageState extends State<EncodingPage> {
             ],
           ),
           const SizedBox(height: 10),
-          Text(path, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+          Text(path, style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
           const SizedBox(height: 14),
           Wrap(
             spacing: 10,
