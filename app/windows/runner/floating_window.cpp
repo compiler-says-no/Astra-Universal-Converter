@@ -284,8 +284,8 @@ bool FloatingWindowController::SetFrame(const EncodableMap& args) {
   const double scale = Scale();
   const double x = GetDouble(args, "x", 0);
   const double y = GetDouble(args, "y", 0);
-  const double width = std::max(GetDouble(args, "width", 1), 1);
-  const double height = std::max(GetDouble(args, "height", 1), 1);
+  const double width = std::max(GetDouble(args, "width", 1.0), 1.0);
+  const double height = std::max(GetDouble(args, "height", 1.0), 1.0);
 
   const int physical_x = static_cast<int>(std::lround(x * scale));
   const int physical_y = static_cast<int>(std::lround(y * scale));
@@ -357,14 +357,14 @@ double FloatingWindowController::UpdateDrag() {
 
   RECT rect;
   if (!GetWindowRect(window_, &rect)) return distance;
-  const int width = rect.right - rect.left;
-  const int height = rect.bottom - rect.top;
+  const LONG width = rect.right - rect.left;
+  const LONG height = rect.bottom - rect.top;
   const RECT work =
       WorkAreaForMonitor(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST));
-  int next_x = drag_origin_.x + static_cast<int>(std::lround(dx));
-  int next_y = drag_origin_.y + static_cast<int>(std::lround(dy));
-  next_x = std::max<int>(work.left, std::min(next_x, work.right - width));
-  next_y = std::max<int>(work.top, std::min(next_y, work.bottom - height));
+  LONG next_x = drag_origin_.x + static_cast<LONG>(std::lround(dx));
+  LONG next_y = drag_origin_.y + static_cast<LONG>(std::lround(dy));
+  next_x = std::max(work.left, std::min(next_x, work.right - width));
+  next_y = std::max(work.top, std::min(next_y, work.bottom - height));
   SetWindowPos(window_, nullptr, next_x, next_y, 0, 0,
                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   return distance;
