@@ -29,6 +29,17 @@ class PickedFile {
   int get size => bytes.length;
 }
 
+/// 独立浮窗几何信息（屏幕坐标，左上角原点、y 向下，逻辑像素）。
+class FloatingWindowGeometry {
+  const FloatingWindowGeometry({required this.window, required this.screen});
+
+  /// 浮窗当前窗口矩形。
+  final Rect window;
+
+  /// 浮窗所在屏幕的可视区域（不含菜单栏 / Dock）。
+  final Rect screen;
+}
+
 /// 用户主动取消转换。
 class ConversionCancelled implements Exception {
   const ConversionCancelled();
@@ -710,6 +721,19 @@ class ConversionService {
     _sharedFilesCallback = onFiles;
   }
 
+  /// 唤醒/唤起独立浮窗（桌面端原生：显示并置顶独立浮窗窗口）。
+  static Future<bool> revealFloatingWindow() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('revealFloatingWindow');
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// 注册全局快捷键回调（macOS / Windows）。
   static void registerHotkeyHandler(void Function() onHotkey) {
     _ensureNativeHandler();
@@ -738,6 +762,139 @@ class ConversionService {
     } catch (_) {
       // 忽略。
     }
+  }
+
+  /// 桌面端：把独立浮窗切到置顶常驻层级（独立浮窗 isolate 调用）。
+  static Future<bool> setFloatingMode(bool active) async {
+    if (!Platform.isMacOS && !Platform.isWindows) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('setFloatingMode', {
+        'active': active,
+      });
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// 独立浮窗的几何信息：窗口与所在屏幕可视区域（屏幕坐标，左上角原点、y 向下）。
+  static Future<FloatingWindowGeometry?> floatingWindowGeometry() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return null;
+    try {
+      final map =
+          await _channel.invokeMapMethod<String, dynamic>('floatingWindowGeometry');
+      if (map == null) return null;
+      Rect? read(Object? raw) {
+        if (raw is! Map) return null;
+        double? numOf(Object? v) => (v is num) ? v.toDouble() : null;
+        final x = numOf(raw['x']);
+        final y = numOf(raw['y']);
+        final w = numOf(raw['width']);
+        final h = numOf(raw['height']);
+        if (x == null || y == null || w == null || h == null) return null;
+        return Rect.fromLTWH(x, y, w, h);
+      }
+
+      final frame = read(map['window']);
+      final screen = read(map['screen']);
+      if (frame == null || screen == null) return null;
+      return FloatingWindowGeometry(window: frame, screen: screen);
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// 桌面端：设置独立浮窗窗口的屏幕位置与大小（屏幕坐标，左上角原点）。
+  ///
+  /// [regions] 为可选的窗口可见区域（窗口内本地逻辑坐标，每项含
+  /// x / y / width / height / radius）；Windows 原生据此裁剪窗口
+  /// （圆点圆形、面板圆角矩形），区域外透明且点击穿透；macOS 忽略该项。
+  static Future<bool> setFloatingWindowFrame(
+    Rect frame, {
+    List<Map<String, double>>? regions,
+  }) async {
+    if (!Platform.isMacOS && !Platform.isWindows) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('setFloatingWindowFrame', {
+        'x': frame.left,
+        'y': frame.top,
+        'width': frame.width,
+        'height': frame.height,
+        'regions': ?regions,
+      });
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// 桌面端：记录拖动起点（原生随后跟随鼠标移动整个浮窗）。
+  static Future<void> beginFloatingDrag() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return;
+    try {
+      await _channel.invokeMethod<void>('beginFloatingDrag');
+    } catch (_) {}
+  }
+
+  /// 桌面端：跟随鼠标位置移动浮窗，返回相对拖动起点的位移距离。
+  static Future<double> updateFloatingDrag() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return 0;
+    try {
+      final moved = await _channel.invokeMethod<num>('updateFloatingDrag');
+      return moved?.toDouble() ?? 0;
+    } on PlatformException {
+      return 0;
+    } on MissingPluginException {
+      return 0;
+    }
+  }
+
+  /// 桌面端：结束拖动。
+  static Future<void> endFloatingDrag() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return;
+    try {
+      await _channel.invokeMethod<void>('endFloatingDrag');
+    } catch (_) {}
+  }
+
+  /// 桌面端：从浮窗把主窗口唤回前台（独立浮窗 isolate 调用）。
+  static Future<bool> revealMainWindow() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('revealMainWindow');
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// 桌面端：隐藏主窗口（独立浮窗 isolate 调用），保留浮窗常驻。
+  static Future<bool> hideMainWindow() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('hideMainWindow');
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// 桌面端：退出整个应用（含浮窗）。
+  static Future<void> quitApplication() async {
+    if (!Platform.isMacOS && !Platform.isWindows) return;
+    try {
+      await _channel.invokeMethod<void>('quitApplication');
+    } catch (_) {}
   }
 
   static Future<Directory> _documentsFolder() async {

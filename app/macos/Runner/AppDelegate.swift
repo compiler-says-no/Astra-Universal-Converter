@@ -3,8 +3,15 @@ import FlutterMacOS
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  override func applicationDidFinishLaunching(_ notification: Notification) {
+    // 主窗口就绪后，创建独立引擎浮窗：与主窗不同引擎、不同 isolate，
+    // 主窗关闭后浮窗仍常驻。
+    FloatingWindowController.shared.show()
+  }
+
+  /// 主窗全部关闭后仍保留应用进程，让独立浮窗继续常驻。
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-    return true
+    return false
   }
 
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {

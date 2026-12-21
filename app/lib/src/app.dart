@@ -97,13 +97,21 @@ class _AppShellState extends State<AppShell> {
       setState(() => _index = 0);
     }
 
-    // 桌面端：注册全局快捷键唤起快捷转换悬浮层。
+    // 桌面端：全局快捷键不再唤起主窗内弹层，而是把独立浮窗唤到前台。
     ConversionService.registerHotkeyHandler(() {
-      if (!mounted) return;
-      showQuickConvertOverlay(context);
+      ConversionService.revealFloatingWindow();
     });
     final ok = await ConversionService.registerGlobalHotkey();
     if (mounted) setState(() => _hotkeyRegistered = ok);
+  }
+
+  /// 桌面端：唤起独立浮窗；浮窗不可用（如移动端 / Linux）时回退主窗内弹层。
+  Future<void> _openQuickConvert(BuildContext context) async {
+    if (ConversionService.isDesktop) {
+      final revealed = await ConversionService.revealFloatingWindow();
+      if (revealed) return;
+    }
+    if (context.mounted) await showQuickConvertOverlay(context);
   }
 
   @override
@@ -134,7 +142,7 @@ class _AppShellState extends State<AppShell> {
             _Sidebar(
               index: _index,
               onSelect: (index) => setState(() => _index = index),
-              onQuickConvert: () => showQuickConvertOverlay(context),
+              onQuickConvert: () => _openQuickConvert(context),
             ),
             Expanded(
               child: IndexedStack(index: _index, children: pages),
@@ -176,7 +184,7 @@ class _AppShellState extends State<AppShell> {
         actions: [
           IconButton(
             tooltip: '快捷转换',
-            onPressed: () => showQuickConvertOverlay(context),
+            onPressed: () => _openQuickConvert(context),
             icon: Icon(Icons.bolt_rounded),
           ),
         ],

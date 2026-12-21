@@ -1,5 +1,7 @@
 #include "native_tools.h"
 
+#include "floating_window.h"
+
 #include <shobjidl.h>
 #include <winrt/Windows.Data.Pdf.h>
 #include <winrt/Windows.Foundation.h>
@@ -181,6 +183,58 @@ void NativeTools::HandleMethodCall(
   if (call.method_name() == "unregisterGlobalHotkey") {
     UnregisterHotkey();
     result->Success();
+    return;
+  }
+  // ---- 独立浮窗（Windows）：与 macOS FloatingWindowController 通道对齐 ----
+  auto& floating = FloatingWindowController::Instance();
+  if (call.method_name() == "setFloatingMode") {
+    // 独立浮窗本身已常驻置顶，无需再切换主窗层级。
+    result->Success(EncodableValue(true));
+    return;
+  }
+  if (call.method_name() == "revealFloatingWindow") {
+    floating.BringToFront();
+    result->Success(EncodableValue(true));
+    return;
+  }
+  if (call.method_name() == "revealMainWindow") {
+    floating.RevealMainWindow();
+    result->Success(EncodableValue(true));
+    return;
+  }
+  if (call.method_name() == "hideMainWindow") {
+    floating.HideMainWindow();
+    result->Success(EncodableValue(true));
+    return;
+  }
+  if (call.method_name() == "quitApplication") {
+    result->Success();
+    floating.QuitApplication();
+    return;
+  }
+  if (call.method_name() == "floatingWindowGeometry") {
+    result->Success(EncodableValue(floating.Geometry()));
+    return;
+  }
+  if (call.method_name() == "setFloatingWindowFrame") {
+    const auto* frame_args = std::get_if<EncodableMap>(call.arguments());
+    result->Success(EncodableValue(
+        floating.SetFrame(frame_args == nullptr ? EncodableMap{}
+                                                : *frame_args)));
+    return;
+  }
+  if (call.method_name() == "beginFloatingDrag") {
+    floating.BeginDrag();
+    result->Success(EncodableValue(true));
+    return;
+  }
+  if (call.method_name() == "updateFloatingDrag") {
+    result->Success(EncodableValue(floating.UpdateDrag()));
+    return;
+  }
+  if (call.method_name() == "endFloatingDrag") {
+    floating.EndDrag();
+    result->Success(EncodableValue(true));
     return;
   }
   const auto* args = std::get_if<EncodableMap>(call.arguments());

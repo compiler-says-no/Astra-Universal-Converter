@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "floating_window.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "native_tools.h"
 
@@ -66,6 +67,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_CLOSE:
+      // 关闭主窗口只隐藏主窗，独立浮窗继续常驻；真正退出走浮窗面板的“退出”。
+      if (!FloatingWindowController::Instance().quitting()) {
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

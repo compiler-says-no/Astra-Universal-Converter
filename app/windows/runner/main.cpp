@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winrt/base.h>
 
+#include "floating_window.h"
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -31,6 +32,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
+  FloatingWindowController::Instance().SetMainWindow(window.GetHandle());
+  FloatingWindowController::Instance().Show(project);
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {

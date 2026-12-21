@@ -19,6 +19,7 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     NativeTools.register(with: flutterViewController)
+    MainWindowController.shared.mainWindow = self
 
     super.awakeFromNib()
   }

@@ -60,6 +60,9 @@ final class NativeTools {
         result(true)
       case "chooseSavePath":
         chooseSavePath(args, result: result)
+      case "revealFloatingWindow":
+        FloatingWindowController.shared.bringToFront()
+        result(true)
       case "decodeImage":
         decodeImage(args, result: result)
       case "compressPdf":
