@@ -76,7 +76,14 @@ class ImageConverter {
     bool grayscale = false,
     ImageCrop? crop,
   }) {
-    final decoded = img.decodeImage(input);
+    img.Image? decoded;
+    try {
+      decoded = img.decodeImage(input);
+    } catch (_) {
+      // image 包对截断/损坏的图片可能直接抛 ImageException / RangeError，
+      // 统一转成用户可读的格式错误，避免原始异常漏到界面。
+      decoded = null;
+    }
     if (decoded == null) {
       throw const FormatException('无法解码图片，请确认文件未损坏。');
     }

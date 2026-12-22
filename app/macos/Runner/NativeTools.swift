@@ -33,52 +33,60 @@ final class NativeTools {
     )
     Self.channel = channel
     channel.setMethodCallHandler { call, result in
-      let args = call.arguments as? [String: Any] ?? [:]
-      switch call.method {
-      case "probeMedia":
-        probeMedia(args, result: result)
-      case "ocr":
-        runOcr(args, result: result)
-      case "convertAudio":
-        convertAudio(args, result: result)
-      case "convertVideo":
-        convertVideo(args, result: result)
-      case "extractAudio":
-        extractAudio(args, result: result)
-      case "extractVideoFrames":
-        extractVideoFrames(args, result: result)
-      case "cursorPosition":
-        cursorPosition(result: result)
-      case "consumeSharedFiles":
-        let files = pendingShared
-        pendingShared = []
-        result(files)
-      case "registerGlobalHotkey":
-        registerGlobalHotkey(result: result)
-      case "unregisterGlobalHotkey":
-        unregisterGlobalHotkeyInternal()
-        result(true)
-      case "chooseSavePath":
-        chooseSavePath(args, result: result)
-      case "revealFloatingWindow":
-        FloatingWindowController.shared.bringToFront()
-        result(true)
-      case "decodeImage":
-        decodeImage(args, result: result)
-      case "compressPdf":
-        compressPdf(args, result: result)
-      case "encryptPdf":
-        encryptPdf(args, result: result)
-      case "decryptPdf":
-        decryptPdf(args, result: result)
-      case "renderPdfPage":
-        renderPdfPage(args, result: result)
-      case "pdfA3Guides":
-        pdfA3Guides(args, result: result)
-      default:
+      if !NativeTools.handle(call, result: result) {
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  /// 处理方法通道调用（主窗口引擎与浮窗的第二引擎共用）。返回是否已处理。
+  static func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) -> Bool {
+    let args = call.arguments as? [String: Any] ?? [:]
+    switch call.method {
+    case "probeMedia":
+      probeMedia(args, result: result)
+    case "ocr":
+      runOcr(args, result: result)
+    case "convertAudio":
+      convertAudio(args, result: result)
+    case "convertVideo":
+      convertVideo(args, result: result)
+    case "extractAudio":
+      extractAudio(args, result: result)
+    case "extractVideoFrames":
+      extractVideoFrames(args, result: result)
+    case "cursorPosition":
+      cursorPosition(result: result)
+    case "consumeSharedFiles":
+      let files = pendingShared
+      pendingShared = []
+      result(files)
+    case "registerGlobalHotkey":
+      registerGlobalHotkey(result: result)
+    case "unregisterGlobalHotkey":
+      unregisterGlobalHotkeyInternal()
+      result(true)
+    case "chooseSavePath":
+      chooseSavePath(args, result: result)
+    case "revealFloatingWindow":
+      FloatingWindowController.shared.bringToFront()
+      result(true)
+    case "decodeImage":
+      decodeImage(args, result: result)
+    case "compressPdf":
+      compressPdf(args, result: result)
+    case "encryptPdf":
+      encryptPdf(args, result: result)
+    case "decryptPdf":
+      decryptPdf(args, result: result)
+    case "renderPdfPage":
+      renderPdfPage(args, result: result)
+    case "pdfA3Guides":
+      pdfA3Guides(args, result: result)
+    default:
+      return false
+    }
+    return true
   }
 
   // MARK: - 文件信息

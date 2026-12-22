@@ -142,7 +142,6 @@ class _AppShellState extends State<AppShell> {
             _Sidebar(
               index: _index,
               onSelect: (index) => setState(() => _index = index),
-              onQuickConvert: () => _openQuickConvert(context),
             ),
             Expanded(
               child: IndexedStack(index: _index, children: pages),
@@ -160,16 +159,9 @@ class _AppShellState extends State<AppShell> {
         titleSpacing: 20,
         title: Row(
           children: [
-            Container(
-              width: 30,
-              height: 30,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [AppColors.primary, Color(0xFF5B8CFF)],
-                ),
-                borderRadius: BorderRadius.circular(9),
-              ),
-              child: const Icon(Icons.swap_horiz_rounded, color: Colors.white, size: 19),
+            FlutterLogo(
+              size: 26,
+              style: FlutterLogoStyle.markOnly,
             ),
             SizedBox(width: 10),
             Expanded(
@@ -235,12 +227,10 @@ class _Sidebar extends StatelessWidget {
   const _Sidebar({
     required this.index,
     required this.onSelect,
-    required this.onQuickConvert,
   });
 
   final int index;
   final ValueChanged<int> onSelect;
-  final VoidCallback onQuickConvert;
 
   @override
   Widget build(BuildContext context) {
@@ -257,26 +247,10 @@ class _Sidebar extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(24, 30, 24, 18),
             child: Row(
               children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [AppColors.primary, Color(0xFF6E97FF)],
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: AppColors.primary.withValues(alpha: 0.25),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: const Icon(Icons.swap_horiz_rounded, color: Colors.white, size: 26),
-                ),
+            FlutterLogo(
+              size: 40,
+              style: FlutterLogoStyle.markOnly,
+            ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -335,15 +309,6 @@ class _Sidebar extends StatelessWidget {
                   selected: index == 4,
                   onTap: () => onSelect(4),
                 ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: onQuickConvert,
-                    icon: const Icon(Icons.bolt_rounded, size: 18),
-                    label: const Text('快捷转换'),
-                  ),
-                ),
               ],
             ),
           ),
@@ -382,7 +347,7 @@ class _Sidebar extends StatelessWidget {
           Padding(
             padding: EdgeInsets.fromLTRB(24, 0, 24, 20),
             child: Text(
-              'v1.7.0 · macOS / Windows / Android / iOS',
+              'v1.8.0 · macOS / Windows / Android / iOS',
               style: TextStyle(fontSize: 10.5, color: AppColors.textSecondary),
             ),
           ),

@@ -69,6 +69,17 @@ class ZipTools {
   }
 
   static Archive _decode(Uint8List bytes) {
+    // archive 的 ZipDecoder 对任意垃圾字节很宽松（返回空归档），
+    // 这里先校验 ZIP 本地文件头 / 中央目录 / 空归档签名，再交给解码器。
+    final isZip = bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        ((bytes[2] == 0x03 && bytes[3] == 0x04) ||
+            (bytes[2] == 0x05 && bytes[3] == 0x06) ||
+            (bytes[2] == 0x07 && bytes[3] == 0x08));
+    if (!isZip) {
+      throw const FormatException('无法解压：文件不是有效的 ZIP，或已损坏/加密。');
+    }
     try {
       return ZipDecoder().decodeBytes(bytes);
     } catch (_) {

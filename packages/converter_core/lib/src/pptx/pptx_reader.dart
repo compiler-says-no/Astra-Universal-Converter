@@ -11,8 +11,20 @@ import '../models.dart';
 /// v1 不解析图片、图表、SmartArt 与动画。
 class PptxReader {
   static DocModel read(Uint8List bytes) {
-    final archive = ZipDecoder().decodeBytes(bytes);
+    const invalid = FormatException('不是有效的 PowerPoint 文档：文件已损坏或不是 PPTX 格式');
+    if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+      throw invalid;
+    }
+    final Archive archive;
+    try {
+      archive = ZipDecoder().decodeBytes(bytes);
+    } catch (_) {
+      throw invalid;
+    }
     final slidePaths = _slideOrder(archive);
+    if (slidePaths.isEmpty) {
+      throw const FormatException('不是有效的 PowerPoint 文档：未找到幻灯片内容');
+    }
 
     final blocks = <DocBlock>[];
     for (var i = 0; i < slidePaths.length; i++) {

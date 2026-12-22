@@ -75,12 +75,15 @@ class _QuickConvertPanelState extends State<QuickConvertPanel> {
     }
   }
 
+  /// 载入文件后只展示可转换的目标格式（环形菜单），由用户自己点选目标，
+  /// 不自动挑选、不自动转换。
   Future<void> _acceptPath(String path) async {
     if (_busy) return;
     try {
       final picked = await ConversionService.loadPath(path);
       _load(picked);
     } catch (error) {
+      if (!mounted) return;
       setState(() => _error = '$error');
     }
   }
@@ -534,6 +537,17 @@ class _QuickConvertPanelState extends State<QuickConvertPanel> {
                 onPressed: () => ConversionService.revealInFolder(saved),
                 icon: const Icon(Icons.folder_open_rounded, size: 17),
                 label: const Text('在文件夹中显示'),
+              ),
+            if (_targets.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () => setState(() {
+                  _result = null;
+                  _savedPath = null;
+                  _progress = 0;
+                  _stage = '';
+                }),
+                icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                label: const Text('换个格式'),
               ),
             OutlinedButton.icon(
               onPressed: _reset,

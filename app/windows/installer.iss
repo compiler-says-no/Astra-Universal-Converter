@@ -2,7 +2,7 @@
 #define MyAppName "Astra Universal Converter"
 #define MyAppExeName "astra_universal_converter.exe"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.6.1"
+  #define MyAppVersion "1.8.0"
 #endif
 
 [Setup]

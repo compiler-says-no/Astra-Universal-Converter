@@ -1,8 +1,10 @@
 import Cocoa
 import FlutterMacOS
 
-/// 无边框、可成为 key window 的浮窗。
-final class FloatingPanelWindow: NSWindow {
+/// 无边框、不激活应用的浮窗面板（NSPanel + .nonactivatingPanel）：
+/// 点击 / 拖入文件时只让浮窗自己响应，不会激活整个应用，
+/// 因此主窗口不会被带到最前面。
+final class FloatingPanelWindow: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
 }
@@ -51,10 +53,13 @@ final class FloatingWindowController: NSObject {
     let initialSize = NSSize(width: 72, height: 72)
     let window = FloatingPanelWindow(
       contentRect: NSRect(origin: .zero, size: initialSize),
-      styleMask: [.borderless],
+      styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered,
       defer: false
     )
+    window.isFloatingPanel = true
+    window.becomesKeyOnlyIfNeeded = false
+    window.hidesOnDeactivate = false
     window.contentViewController = vc
     window.setContentSize(initialSize)
     window.isOpaque = false
@@ -71,6 +76,15 @@ final class FloatingWindowController: NSObject {
     ]
     window.isMovableByWindowBackground = false
     positionInitially(window)
+
+    // 明确把控制器挂到引擎上（registrar.view 取自 engine.viewController），
+    // 再注册桌面插件：desktop_drop 会把拖放目标视图挂到浮窗的 Flutter 视图上，
+    // 拖文件到圆点/面板时才能收到 drop 事件。
+    engine.viewController = vc
+    RegisterGeneratedPlugins(registry: engine)
+    // 插件（desktop_drop）会在 Flutter 视图上再盖一层子视图，所以注册完插件后
+    // 把整棵视图树都设为接受“首次点击”。
+    enableAcceptsFirstMouseRecursively(vc.view)
 
     // 引擎立即以独立入口启动；VC 的 viewWillAppear 检测到 running 后不会再
     // 调用默认 main()。显式 setContentSize 保证窗口初始帧不是 1×1。
@@ -90,6 +104,25 @@ final class FloatingWindowController: NSObject {
     window.orderFrontRegardless()
   }
 
+  /// 递归处理视图树的每个视图，让它们都接受“首次点击”。
+  private func enableAcceptsFirstMouseRecursively(_ view: NSView) {
+    enableAcceptsFirstMouse(for: view)
+    for sub in view.subviews {
+      enableAcceptsFirstMouseRecursively(sub)
+    }
+  }
+
+  /// 让视图接受“首次点击”：应用处于后台、面板还不是 key window 时，
+  /// 第一次点击圆点/气泡也直接生效（否则第一次点击只会把面板变成 key window 而被吞掉）。
+  private func enableAcceptsFirstMouse(for view: NSView) {
+    let cls: AnyClass = type(of: view)
+    let sel = #selector(NSView.acceptsFirstMouse(for:))
+    guard let method = class_getInstanceMethod(cls, sel) else { return }
+    let types = method_getTypeEncoding(method)
+    let block: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
+    class_replaceMethod(cls, sel, imp_implementationWithBlock(block), types)
+  }
+
   private func positionInitially(_ window: NSWindow) {
     guard let visible = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame else {
       window.center()
@@ -107,8 +140,8 @@ final class FloatingWindowController: NSObject {
   func bringToFront() {
     guard let window else { return }
     if window.isMiniaturized { window.deminiaturize(nil) }
+    // 非激活面板：只把自己提到最前并成为 key，不激活应用、不拉动主窗口。
     window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: false)
   }
 
   func close() {
@@ -240,7 +273,12 @@ final class FloatingWindowController: NSObject {
       endDrag()
       result(true)
     default:
-      result(FlutterMethodNotImplemented)
+      // 浮窗用的是第二个 FlutterEngine：PDF 渲染 / 图片解码等原生能力
+      // 与主窗口共用 NativeTools，否则 PDF 转图片、HEIC 解码等会报
+      // “当前平台缺少该原生能力”。
+      if !NativeTools.handle(call, result: result) {
+        result(FlutterMethodNotImplemented)
+      }
     }
   }
 
