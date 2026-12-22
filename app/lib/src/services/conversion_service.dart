@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -270,6 +271,24 @@ class ConversionService {
       return ConversionJob.completed(result);
     }
 
+    // 图片型/扫描件 PDF 没有文字层，纯文本提取会失败；
+    // 转文档类格式时改用系统本地 OCR 识别文字兜底（不联网）。
+    if (source.format == FileFormat.pdf &&
+        target != FileFormat.zip &&
+        target != FileFormat.png &&
+        target != FileFormat.jpg) {
+      final hasText = await _pdfHasTextLayer(source.bytes);
+      if (!hasText) {
+        return ConversionJob.completed(
+          await _convertScannedPdf(
+            source: source,
+            target: target,
+            onProgress: onProgress,
+          ),
+        );
+      }
+    }
+
     Uint8List? fontBytes;
     Uint8List? boldBytes;
     if (target == FileFormat.pdf) {
@@ -327,6 +346,86 @@ class ConversionService {
       isolate.kill(priority: Isolate.immediate);
     }).ignore();
     return job;
+  }
+
+  /// PDF 是否带有可提取的文字层；解析异常时返回 true，交给正常流程报错。
+  static Future<bool> _pdfHasTextLayer(Uint8List bytes) async {
+    try {
+      return await Isolate.run(() {
+        return PdfTextExtractor.extract(bytes).trim().isNotEmpty;
+      });
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// 没有文字层的 PDF：用系统 OCR（Vision / Windows OCR / ML Kit）识别后，
+  /// 以识别出的文本为源继续转换成目标格式。
+  static Future<ConversionResult> _convertScannedPdf({
+    required PickedFile source,
+    required FileFormat target,
+    void Function(String stage, double fraction)? onProgress,
+  }) async {
+    onProgress?.call('PDF 没有文字层，正在本地识别文字…', 0.15);
+    final text = await _ocrPdfText(source.bytes);
+    if (text.trim().isEmpty) {
+      throw ConversionException(
+        '没有从 PDF 中识别到文字。它可能是模糊的扫描件、纯图片或受保护的文档；'
+        '请先确认页面清晰可读，或到「音视频 / OCR」页手动识别。',
+      );
+    }
+    final stem = p.basenameWithoutExtension(source.name);
+    const notice = 'PDF 没有文字层，已用系统 OCR 在本地识别文字（可能有少量识别误差），不保留版面。';
+    if (target == FileFormat.txt) {
+      onProgress?.call('完成', 1);
+      return ConversionResult(
+        bytes: Uint8List.fromList(utf8.encode(text)),
+        suggestedFileName: '$stem.txt',
+        warnings: const [notice],
+      );
+    }
+    onProgress?.call('正在转换为${target.label}…', 0.7);
+    final result = await Converter.convert(
+      input: Uint8List.fromList(utf8.encode(text)),
+      source: FileFormat.txt,
+      target: target,
+      sourceFileName: '$stem.txt',
+    );
+    onProgress?.call('完成', 1);
+    return ConversionResult(
+      bytes: result.bytes,
+      suggestedFileName: result.suggestedFileName,
+      warnings: [notice, ...result.warnings],
+    );
+  }
+
+  static Future<String> _ocrPdfText(Uint8List bytes) async {
+    if (!Platform.isMacOS &&
+        !Platform.isWindows &&
+        !Platform.isAndroid &&
+        !Platform.isIOS) {
+      throw ConversionException('PDF 没有文字层，且当前平台缺少本地 OCR 能力。');
+    }
+    final dir = await getTemporaryDirectory();
+    final file = File(
+      p.join(dir.path, 'astra_ocr_${DateTime.now().microsecondsSinceEpoch}.pdf'),
+    );
+    await file.writeAsBytes(bytes, flush: true);
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>('ocr', {
+        'path': file.path,
+        'language': 'auto',
+      });
+      return (result?['text'] as String? ?? '').trim();
+    } on PlatformException catch (error) {
+      throw ConversionException(error.message ?? '本地 OCR 识别失败。');
+    } on MissingPluginException {
+      throw ConversionException('当前平台缺少该原生能力。');
+    } finally {
+      try {
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {}
+    }
   }
 
   static void _runConvert(Map<String, Object?> message) async {

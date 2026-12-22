@@ -1,10 +1,12 @@
-import 'dart:typed_data';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:converter_core/converter_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_converter/src/controller/converter_controller.dart';
+import 'package:universal_converter/src/services/conversion_service.dart';
 import 'package:universal_converter/src/ui_helpers.dart';
 import 'package:universal_converter/src/widgets/quick_convert_floating_app.dart';
 
@@ -204,6 +206,85 @@ void main() {
       expect(() => controller.cancel(), returnsNormally);
       await controller.reveal();
       controller.dispose();
+    });
+  });
+
+  group('扫描件 PDF 转文档（OCR 兜底）', () {
+    const native = MethodChannel('universal_converter/native');
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    setUp(() {
+      messenger.setMockMethodCallHandler(pathProvider, (call) async {
+        if (call.method == 'getTemporaryDirectory') return temp.path;
+        return null;
+      });
+    });
+
+    tearDown(() {
+      messenger.setMockMethodCallHandler(native, null);
+      messenger.setMockMethodCallHandler(pathProvider, null);
+    });
+
+    test('没有文字层的 PDF 转 TXT 会走本地 OCR', () async {
+      final pdf = await ImageToPdf.convert([
+        Uint8List.fromList(_tinyPng()),
+      ]);
+      expect(PdfTextExtractor.extract(pdf).trim(), isEmpty);
+      var ocrCalled = false;
+      messenger.setMockMethodCallHandler(native, (call) async {
+        if (call.method == 'ocr') {
+          ocrCalled = true;
+          final args = (call.arguments as Map).cast<String, Object?>();
+          expect(File(args['path'] as String).existsSync(), isTrue);
+          expect(args['language'], 'auto');
+          return {'text': '识别出的文字\n第二行', 'pages': 1};
+        }
+        return null;
+      });
+      final job = await ConversionService.startConvert(
+        file: PickedFile(
+          name: '扫描件.pdf',
+          bytes: pdf,
+          format: FileFormat.pdf,
+          path: '${temp.path}/扫描件.pdf',
+        ),
+        target: FileFormat.txt,
+      );
+      final result = await job.done;
+      expect(ocrCalled, isTrue);
+      expect(result.suggestedFileName, '扫描件.txt');
+      expect(utf8.decode(result.bytes), contains('识别出的文字'));
+      expect(result.warnings.any((w) => w.contains('OCR')), isTrue);
+    });
+
+    test('OCR 也识别不出文字时给出明确错误', () async {
+      final pdf = await ImageToPdf.convert([
+        Uint8List.fromList(_tinyPng()),
+      ]);
+      messenger.setMockMethodCallHandler(native, (call) async {
+        if (call.method == 'ocr') return {'text': '   ', 'pages': 1};
+        return null;
+      });
+      await expectLater(
+        ConversionService.startConvert(
+          file: PickedFile(
+            name: '空白.pdf',
+            bytes: pdf,
+            format: FileFormat.pdf,
+            path: '${temp.path}/空白.pdf',
+          ),
+          target: FileFormat.txt,
+        ),
+        throwsA(
+          isA<ConversionException>().having(
+            (e) => e.message,
+            'message',
+            contains('识别到文字'),
+          ),
+        ),
+      );
     });
   });
 

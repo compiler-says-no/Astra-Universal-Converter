@@ -11,6 +11,7 @@ export 'src/image/image_converter.dart' show ImageConverter, ImageCrop;
 export 'src/mesh/mesh_converter.dart' show MeshConverter;
 export 'src/models.dart';
 export 'src/pdf/image_to_pdf.dart' show ImageToPdf;
+export 'src/pdf/pdf_text_extractor.dart' show PdfTextExtractor;
 export 'src/pdf/pdf_tools.dart';
 export 'src/pdf/pdf_writer.dart' show PdfPageSize;
 export 'src/subtitle/subtitle_codec.dart' show SubtitleCodec, SubtitleCue, SubtitleDocument;
