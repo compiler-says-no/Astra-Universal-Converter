@@ -16,3 +16,6 @@ export 'src/pdf/pdf_tools.dart';
 export 'src/pdf/pdf_writer.dart' show PdfPageSize;
 export 'src/subtitle/subtitle_codec.dart' show SubtitleCodec, SubtitleCue, SubtitleDocument;
 export 'src/text/encoding_converter.dart' show TextEncodingConverter;
+export 'src/text/text_codecs.dart' show TextCodecs, MojibakeResult;
+export 'src/text/text_crypto.dart' show TextCrypto;
+export 'src/text/text_hashes.dart' show TextHashes;

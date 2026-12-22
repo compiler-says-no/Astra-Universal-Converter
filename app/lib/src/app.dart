@@ -347,7 +347,7 @@ class _Sidebar extends StatelessWidget {
           Padding(
             padding: EdgeInsets.fromLTRB(24, 0, 24, 20),
             child: Text(
-              'v1.8.1 · macOS / Windows / Android / iOS',
+              'v1.8.2 · macOS / Windows / Android / iOS',
               style: TextStyle(fontSize: 10.5, color: AppColors.textSecondary),
             ),
           ),

@@ -9,6 +9,7 @@ import '../services/conversion_service.dart';
 import '../theme.dart';
 import '../ui_helpers.dart';
 import '../widgets/common.dart';
+import '../widgets/text_toolbox.dart';
 
 class EncodingPage extends StatefulWidget {
   const EncodingPage({super.key});
@@ -29,6 +30,7 @@ class _EncodingPageState extends State<EncodingPage> {
   bool _busy = false;
   String? _error;
   String? _savedPath;
+  int _mode = 0;
 
   Future<void> _pick() async {
     if (_busy) return;
@@ -159,7 +161,10 @@ class _EncodingPageState extends State<EncodingPage> {
                     '解决乱码：在 UTF-8、UTF-16 与 GBK 之间转换，全程本地完成。',
                     style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
                   ),
-                  const SizedBox(height: 26),
+                  const SizedBox(height: 20),
+                  _modeSwitch(),
+                  const SizedBox(height: 20),
+                  if (_mode == 0) ...[
                   AppCard(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -298,6 +303,8 @@ class _EncodingPageState extends State<EncodingPage> {
                     'Big5 与 Shift-JIS 暂未内置，遇到时会提示改用其他工具。',
                     style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
                   ),
+                  ] else
+                    const TextToolbox(),
                   const SizedBox(height: 34),
                 ],
               ),
@@ -305,6 +312,65 @@ class _EncodingPageState extends State<EncodingPage> {
           ),
         );
       },
+    );
+  }
+
+  Widget _modeSwitch() {
+    Widget pill(int index, IconData icon, String label) {
+      final selected = _mode == index;
+      return Expanded(
+        child: InkWell(
+          onTap: () {
+            if (_mode == index) return;
+            setState(() {
+              _mode = index;
+              _error = null;
+            });
+          },
+          borderRadius: BorderRadius.circular(10),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+            decoration: BoxDecoration(
+              color: selected ? AppColors.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 17, color: selected ? Colors.white : AppColors.textSecondary),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                      color: selected ? Colors.white : AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        children: [
+          pill(0, Icons.swap_horiz_rounded, '文件编码转换'),
+          pill(1, Icons.build_circle_outlined, '文本工具箱'),
+        ],
+      ),
     );
   }
 
